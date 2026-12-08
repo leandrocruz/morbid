@@ -28,6 +28,7 @@ CREATE TABLE users (
     id       SERIAL                                         ,
     created  TIMESTAMP    NOT NULL                          ,
     deleted  TIMESTAMP                                      ,
+    updated  TIMESTAMP                                      ,
     account  BIGINT       NOT NULL REFERENCES accounts (id) ,
     kind     CHAR(2)                                        ,
     active   BOOLEAN      NOT NULL DEFAULT true             ,
