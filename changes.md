@@ -1,5 +1,7 @@
 # Morbid
 
+ - [Matheus] Nova rota de serviço `POST /service/app/{app}/password/reset` (`X-Morbid-Service-Token`, `{email}`): gera o link de redefinição de senha do Firebase para o "Esqueci minha senha" do presto-api. 404 se não há usuário ativo com acesso ao app, 401 se o usuário entra por SAML (uma senha criada assim contornaria o SSO). Cliente: `servicePasswordResetLink`
+
 ## Release v3.0.3
 LTS: 28/11/2026
 
