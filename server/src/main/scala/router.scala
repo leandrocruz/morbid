@@ -1169,6 +1169,22 @@ object router {
       yield Response.text(encoded).loggedIn(encoded)
     }.toTask
 
+    /* "Esqueci minha senha": sem usuário logado, quem pede é o serviço (presto-api). Só gera para usuário ativo da aplicação */
+    private def servicePasswordResetLink(validateToken: ValidateToken)(app: String, request: Request): Task[Response] = ensureResponse {
+      for
+        _     <- validateToken(request)
+        req   <- request.body.parse[RequestPasswordRequestLink]().mapError(errors.badRequest("Error parsing RequestPasswordRequestLink"))
+        maybe <- repo.exec(FindUserByEmail(req.email))
+        _     <- maybe.filter(u => u.details.active && u.details.deleted.isEmpty && u.applications.exists(_.details.code == ApplicationCode.of(app))) match
+                   case Some(_) => ZIO.unit
+                   case None    => errors.userNotFound(s"No active user '${req.email}' on app '$app'")
+        sso   <- identities.providerGiven(req.email, None).map(_.exists(_.kind == ProviderKind.SAML))
+        _     <- ZIO.when(sso) { errors.notAuthorized(s"User '${req.email}' signs in with SAML") } //senha criada por aqui contornaria o SSO
+        _     <- ZIO.logInfo(s"Generating password reset link for '${req.email}' (service, app '$app')")
+        link  <- identities.passwordResetLink(req.email).map(PasswordResetLink.apply)
+      yield Response.json(link.toJson)
+    }.toTask
+
     private def requireRootAccount(request: Request) = {
       for
         tk <- tokenFrom(request)
@@ -1215,6 +1231,7 @@ object router {
       Method.GET  / "service" / "app" / string("app") / "users"                                        -> handler(usersByApp(testServiceToken)),
       Method.GET  / "service" / "app" / string("app") / "accounts"                                     -> handler(accountsByApp(testServiceToken)),
       Method.GET  / "service" / "app" / string("app") / "admins"                                       -> handler(admins(testServiceToken)),
+      Method.POST / "service" / "app" / string("app") / "password" / "reset"                           -> handler(servicePasswordResetLink(testServiceToken)),
       Method.POST / "service" / "app" / string("app") / "account" / long("acc") / "impersonate-admin"  -> handler(impersonateAccountAdmin(testServiceToken)),
     ).sandbox
 
