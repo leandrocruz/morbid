@@ -1,5 +1,10 @@
 # Morbid
 
+## Release v3.2.0
+LTS: 09/12/2026
+
+ - [Matheus] Cadastro de usuário (`storeUserCommon`, usado por `POST /user` e pelas rotas de manager) agora procura o e-mail antes de criar, incluindo deletados (`FindUserEntriesByEmail`). Deletado na mesma conta é reativado (`ReactivateUser`: limpa `deleted`, `active = true`, regrava o `code` com o UID do Firebase) e volta com os grupos que tinha, pois a remoção não apaga os vínculos. Ativo ou inativo na mesma conta = 409 `UserAlreadyExists`. A edição (`update`) também cria/reaproveita o login no Firebase e regrava o `code`, então editar ou desativar um órfão passa a funcionar (antes falhava no `getUserByEmail`); e-mail em outra conta = 409 `EmailTaken`, sem mover o usuário. Se o e-mail já existe no Firebase, o UID é reaproveitado em vez de falhar com "Error storing user identity". A checagem de conta do legado (`validateSameAccount`) nunca rodava (efeito descartado) e agora roda, com 409 `EmailTaken`
+
 ## Release v3.1.0
 LTS: 07/12/2026
 
