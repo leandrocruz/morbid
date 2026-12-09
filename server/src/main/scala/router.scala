@@ -488,28 +488,12 @@ object router {
 
       def alreadyExists(req: StoreUserRequest) = GuaraError.fail(UserAlreadyExists, Status.Conflict, s"User '${req.email}' already exists")
 
-      def identityOf(email: Email, acc: RawAccount) = {
-        identities.getUserByEmail(email, acc.tenantCode).asSome
-          .catchSome { case e: FirebaseAuthException if e.getAuthErrorCode == AuthErrorCode.USER_NOT_FOUND => ZIO.none }
-          .mapError(GuaraError.of(FirebaseError, "Error retrieving user identity"))
-      }
-
-      // Ativo cujo code não é o UID do Firebase = órfão da importação: religa em vez de recusar
-      def repairOrConflict(req: StoreUserRequest, acc: RawAccount, user: RawUserEntry, pass: Password) = {
-        if !user.active then alreadyExists(req)
-        else
-          identityOf(req.email, acc).flatMap {
-            case Some(fb) if UserCode.of(fb.id) == user.code => alreadyExists(req)
-            case _                                          => restore(req, acc, user, pass)
-          }
-      }
-
       // Deletado: grupos continuam os de antes da remoção (vínculos não são apagados), por isso não religa ao ALL
       def restore(req: StoreUserRequest, acc: RawAccount, user: RawUserEntry, pass: Password) = {
         for
           fbUser <- createOrGetIdentity(req.email, acc, pass)
           code    = UserCode.of(fbUser.id)
-          _      <- ZIO.logInfo(s"Restoring user ${user.id} - ${user.email} || Account ${acc.id} || deleted: ${user.deleted.isDefined} || code ${user.code} -> $code")
+          _      <- ZIO.logInfo(s"Restoring user ${user.id} - ${user.email} || Account ${acc.id} || code ${user.code} -> $code")
           _      <- repo.exec(ReactivateUser(user.id, code)).mapError(GuaraError.of(UsersError, s"Error reactivating user '${user.email}'"))
         yield Response.json(user.copy(deleted = None, active = true, code = code).toJson)
       }
@@ -560,7 +544,7 @@ object router {
         existing <- if req.update then ZIO.none else existingInAccount(req, acc)
         response <- existing match
           case Some(user) if user.deleted.isDefined => restore(req, acc, user, pass)
-          case Some(user)                           => repairOrConflict(req, acc, user, pass)
+          case Some(_)                              => alreadyExists(req) // órfão é consertado pela edição
           case None                                 => create(req, acc, app, pass)
       yield response
     }
