@@ -185,6 +185,9 @@ object commands {
   case class FindUsersByCode(account: AccountId, codes: Seq[UserCode]) extends Command[Seq[RawUserEntry]]
   case class FindUserById(id: UserId) extends Command[Option[RawUser]]
   case class FindUserByEmail(email: Email) extends Command[Option[RawUser]]
+  // Inclui deletados e inativos, de todas as contas
+  case class FindUserEntriesByEmail(email: Email) extends Command[Seq[RawUserEntry]]
+  case class ReactivateUser(id: UserId, code: UserCode) extends Command[Unit]
   case class GetUserPin(user: UserId) extends Command[Option[Sha256Hash]]
   case class DefineUserPin(user: UserId, pin: Sha256Hash) extends Command[Unit]
   case class GetAdmins(account: Option[AccountId], app: ApplicationCode) extends Command[Seq[RawAccountAdmin]]
