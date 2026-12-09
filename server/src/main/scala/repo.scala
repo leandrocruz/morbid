@@ -427,6 +427,8 @@ object repo {
         case r: RemoveAccount          => removeAccount(r)
         case r: RemoveGroup            => removeGroup(r)
         case r: RemoveUser             => removeUser(r)
+        case r: FindUserEntriesByEmail => userEntriesGiven(r)
+        case r: ReactivateUser         => reactivateUser(r)
         case r: UsersByAccount         => usersByAccount(r)
         case r: UserExists             => userExists(r)
         case r: FindPlansForAccount    => plansForAccount(r)
@@ -842,10 +844,11 @@ object repo {
                 _.updated -> lift(row.updated),
                 _.deleted -> lift(row.deleted),
                 _.active  -> lift(row.active),
+                _.code    -> lift(row.code),
               )
           }
           for
-            _ <- ZIO.log(s"Updating user '${row.email}' id ${row.id} (active:${row.active}, deleted:${row.deleted.getOrElse("_")} )")
+            _ <- ZIO.log(s"Updating user '${row.email}' id ${row.id} (active:${row.active}, deleted:${row.deleted.getOrElse("_")}, code:${row.code})")
             _ <- exec(run(stmt))
           yield raw
         }
@@ -884,6 +887,29 @@ object repo {
         result <- remove(Some(now))
       } yield result
 
+    }
+
+    private def userEntriesGiven(request: FindUserEntriesByEmail): Task[Seq[RawUserEntry]] = {
+      inline def query = quote { users.filter(_.email == lift(request.email)) }
+      for
+        rows <- exec(run(query))
+      yield rows.map(_.transformInto[RawUserEntry])
+    }
+
+    // Grupos não são tocados: o RemoveUser não desfaz os vínculos, então o usuário volta com os que tinha
+    private def reactivateUser(request: ReactivateUser): Task[Unit] = {
+      for
+        now   <- Clock.localDateTime
+        count <- exec(run(quote {
+                   users.filter(_.id == lift(request.id)).update(
+                     _.deleted -> lift(Option.empty[LocalDateTime]),
+                     _.active  -> true,
+                     _.code    -> lift(request.code),
+                     _.updated -> lift(Option(now)),
+                   )
+                 }))
+        _     <- ZIO.when(count != 1) { ZIO.fail(Exception(s"Error reactivating user '${request.id}' (count: $count)")) }
+      yield ()
     }
 
     private def removeAccount(request: RemoveAccount): Task[Unit] = {

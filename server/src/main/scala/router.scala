@@ -25,6 +25,7 @@ import morbid.tokens.*
 import morbid.types.*
 import morbid.utils.*
 import org.apache.commons.lang3.RandomStringUtils
+import com.google.firebase.auth.{AuthErrorCode, FirebaseAuthException}
 import zio.*
 import zio.http.*
 import zio.http.Cookie.SameSite
@@ -468,10 +469,39 @@ object router {
         yield ()
       }
 
+      // E-mail já no Firebase (usuário deletado ou órfão da importação): reaproveita o UID
+      def createOrGetIdentity(email: Email, acc: RawAccount, pass: Password) = {
+        identities.createUser(email, acc.tenantCode, pass)
+          .catchSome { case e: FirebaseAuthException if e.getAuthErrorCode == AuthErrorCode.EMAIL_ALREADY_EXISTS =>
+            ZIO.logWarning(s"Identity '$email' already exists, reusing it") *> identities.getUserByEmail(email, acc.tenantCode)
+          }
+          .mapError(GuaraError.of(FirebaseError, "Error storing user identity"))
+      }
+
+      def existingInAccount(req: StoreUserRequest, acc: RawAccount): Task[Option[RawUserEntry]] = {
+        for
+          found        <- repo.exec(FindUserEntriesByEmail(req.email.toLowerCase))
+          (same, other) = found.partition(_.account == acc.id)
+          _            <- ZIO.when(other.nonEmpty) { GuaraError.fail(EmailTaken, Status.Conflict, s"User '${req.email}' already exists in another account") }
+        yield same.headOption
+      }
+
+      def alreadyExists(req: StoreUserRequest) = GuaraError.fail(UserAlreadyExists, Status.Conflict, s"User '${req.email}' already exists")
+
+      // Deletado: grupos continuam os de antes da remoção (vínculos não são apagados), por isso não religa ao ALL
+      def restore(req: StoreUserRequest, acc: RawAccount, user: RawUserEntry, pass: Password) = {
+        for
+          fbUser <- createOrGetIdentity(req.email, acc, pass)
+          code    = UserCode.of(fbUser.id)
+          _      <- ZIO.logInfo(s"Restoring user ${user.id} - ${user.email} || Account ${acc.id} || code ${user.code} -> $code")
+          _      <- repo.exec(ReactivateUser(user.id, code)).mapError(GuaraError.of(UsersError, s"Error reactivating user '${user.email}'"))
+        yield Response.json(user.copy(deleted = None, active = true, code = code).toJson)
+      }
+
       def handleFirebaseUser(req: StoreUserRequest, acc: RawAccount, pass: Password) = {
         (req.id, req.update) match
-          case (Some(_), false) => identities.createUser(req.email, acc.tenantCode, pass).mapError(GuaraError.of(FirebaseError, "Error storing user identity"))
-          case (Some(_), true)  => identities.getUserByEmail(req.email, acc.tenantCode)
+          case (Some(_), false) => createOrGetIdentity(req.email, acc, pass)
+          case (Some(_), true)  => createOrGetIdentity(req.email, acc, pass) // edição também conserta órfão
           case (None   , _)     => GuaraError.fail(BadRequest, Status.BadRequest, s"User id not provided")
       }
 
@@ -482,9 +512,7 @@ object router {
             maybe <- legacy.userByEmail(req.email)
             usr   <- maybe match
               case None       => createWithoutId
-              case Some(user) =>
-                validateSameAccount(user)
-                ZIO.succeed(req.copy(id = Some(user.id)))
+              case Some(user) => validateSameAccount(user).as(req.copy(id = Some(user.id)))
           yield usr
         }
 
@@ -496,19 +524,29 @@ object router {
         yield acc
       }
 
+      def create(req: StoreUserRequest, acc: RawAccount, app: RawApplicationDetails, pass: Password) = {
+        for
+          legacy <- handleLegacyMorbid(req, acc)
+          fbUser <- handleFirebaseUser(legacy, acc, pass)
+          store  = buildRequest(legacy, acc, fbUser.id).copy(email = req.email.toLowerCase)
+          _      <- ZIO.logInfo(s"Storing user ${store.id} - ${store.email} || Account ${store.account.id} || Tenant ${store.account.tenantCode} || Update: ${store.update}")
+          user   <- repo.exec(store).mapError(GuaraError.of(UsersError, s"Error storing user '${store.email}'"))
+          _      <- ZIO.logInfo(s"User ${user.id} - ${user.email} stored")
+          _      <- ZIO.when(req.id.isEmpty && !req.update) { whenNewUser(acc, user, app) }
+        yield Response.json(user.toJson)
+      }
+
       for
-        req    <- request.body.parse[StoreUserRequest]().mapError(errors.badRequest("Error parsing StoreUserRequest"))
-        acc    <- getAccount()
-        app    <- getApplication()
-        pass   = Password.of(RandomStringUtils.secure().nextAlphanumeric(10))
-        legacy <- handleLegacyMorbid(req, acc)
-        fbUser <- handleFirebaseUser(legacy, acc, pass)
-        store  = buildRequest(legacy, acc, fbUser.id).copy(email = req.email.toLowerCase)
-        _      <- ZIO.logInfo(s"Storing user ${store.id} - ${store.email} || Account ${store.account.id} || Tenant ${store.account.tenantCode} || Update: ${store.update}")
-        user   <- repo.exec(store).mapError(GuaraError.of(UsersError, s"Error storing user '${store.email}'"))
-        _      <- ZIO.logInfo(s"User ${user.id} - ${user.email} stored")
-        _      <- ZIO.when(req.id.isEmpty && !req.update) { whenNewUser(acc, user, app) }
-      yield Response.json(user.toJson)
+        req      <- request.body.parse[StoreUserRequest]().mapError(errors.badRequest("Error parsing StoreUserRequest"))
+        acc      <- getAccount()
+        app      <- getApplication()
+        pass     = Password.of(RandomStringUtils.secure().nextAlphanumeric(10))
+        existing <- if req.update then ZIO.none else existingInAccount(req, acc)
+        response <- existing match
+          case Some(user) if user.deleted.isDefined => restore(req, acc, user, pass)
+          case Some(_)                              => alreadyExists(req) // órfão é consertado pela edição
+          case None                                 => create(req, acc, app, pass)
+      yield response
     }
 
     private def storeUser: AppRoute = role("adm" or "user_adm") { request =>
@@ -518,7 +556,7 @@ object router {
         request,
         ()   => repo.exec(FindAccountByCode(token.user.details.accountCode)).orFail(AccountNotFound, s"Can't find account '${token.user.details.accountCode}'"),
         ()   => repo.exec(FindApplicationDetails(code)).orFail(ApplicationNotFound, s"Can't find application '$code'"),
-        user => ZIO.whenDiscard(user.account.id != token.user.details.account) { GuaraError.fail(s"User already exists in another account || requested by: ${token.user.details.email}") }
+        user => ZIO.whenDiscard(user.account.id != token.user.details.account) { GuaraError.fail(EmailTaken, Status.Conflict, s"User '${user.email}' already exists in another account || requested by: ${token.user.details.email}") }
       )
     }
 
