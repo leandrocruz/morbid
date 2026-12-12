@@ -1,5 +1,11 @@
 import org.scalajs.linker.interface.{ESVersion, ModuleSplitStyle}
 
+// zio-http 3.12.0 (via guara) pulls zio-json 1.x, while quill 4.8.6 and neotype-zio-json 0.3.36 are still on 0.7.x
+ThisBuild / libraryDependencySchemes ++= Seq(
+  "dev.zio" % "zio-json_3"      % VersionScheme.Always,
+  "dev.zio" % "zio-json_sjs1_3" % VersionScheme.Always
+)
+
 lazy val commons = crossProject(JVMPlatform, JSPlatform)
   .crossType(CrossType.Full)
   .in(file("commons"))
@@ -14,7 +20,7 @@ lazy val commons = crossProject(JVMPlatform, JSPlatform)
     libraryDependencies ++= Seq(
       "dev.zio"      %% "zio"             % BuildHelper.ZioVersion,
       "dev.zio"      %% "zio-optics"      % "0.2.2",
-      "guara"        %% "guara-framework" % "v1.4.0",
+      "guara"        %% "guara-framework" % BuildHelper.GuaraVersion,
       "io.scalaland" %% "chimney"         % "1.3.0",
     )
   )

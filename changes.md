@@ -1,5 +1,17 @@
 # Morbid
 
+## Release v3.3.0
+LTS: 13/12/2026
+
+ - [Leandro] Upgraded to guara v1.5.0 (zio-http v3.12.0), which requires Scala 3.9.0. Dependents must also use Scala >= 3.9.0
+ - [Leandro] Upgraded zio-json to v1.1.3. Libraries compiled against morbid-commons/morbid-client <= v3.2.0 reference zio-json 0.7.x derivation classes (`JsonDecoderDerivation`, `magnolia1.*`) that no longer exist in zio-json 1.x, so they fail at runtime with `NoClassDefFoundError` and must be rebuilt against this version
+ - [Leandro] Upgraded zio to v2.1.27 (the version required by zio-http v3.12.0)
+ - [Leandro] server and admin-api docker images now use `phusion/baseimage:noble-1.0.2` with OpenJDK 21 (same as presto-api) instead of `oystr-base-java:v2.0.0` (Java 11). Scala 3.9's standard library and zio-http v3.12.0 are compiled for Java 17 (class file 61), so the service fails to start on Java 11
+ - [Leandro] Scala.js plugin bumped to 1.22.0 (Scala 3.9 emits Scala.js 1.22 IR)
+ - [Leandro] Upgraded jjwt to v0.13.0, commons-codec to v1.23.0, commons-lang3 to v3.22.0 and postgresql to v42.7.15
+ - [Leandro] admin-api and the other modules now share a single `GuaraVersion` (replaces `AdminGuaraVersion`)
+ - [Leandro] Added a `libraryDependencySchemes` override for zio-json because quill 4.8.6 and neotype-zio-json 0.3.36 still depend on zio-json 0.7.x
+
 ## Release v3.2.0
 LTS: 09/12/2026
 
