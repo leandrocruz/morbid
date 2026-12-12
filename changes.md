@@ -1,5 +1,8 @@
 # Morbid
 
+## Release v3.3.0
+LTS: 13/12/2026
+
  - [Leandro] Upgraded to guara v1.5.0 (zio-http v3.12.0), which requires Scala 3.9.0. Dependents must also use Scala >= 3.9.0
  - [Leandro] Upgraded zio-json to v1.1.3. Libraries compiled against morbid-commons/morbid-client <= v3.2.0 reference zio-json 0.7.x derivation classes (`JsonDecoderDerivation`, `magnolia1.*`) that no longer exist in zio-json 1.x, so they fail at runtime with `NoClassDefFoundError` and must be rebuilt against this version
  - [Leandro] Upgraded zio to v2.1.27 (the version required by zio-http v3.12.0)
