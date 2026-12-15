@@ -3,6 +3,7 @@ package morbid.admin.views
 import com.raquo.laminar.api.L.*
 import medulla.ui.Buttons
 import medulla.ui.overlay.Overlay
+import morbid.admin.Dictionary
 import org.scalajs.dom
 
 /** Painel lateral direito. Esc e clique fora acionam o botão `cancel` do painel: se ele estiver desabilitado
@@ -12,6 +13,15 @@ object SidePanel {
   private val dismissAttr = dataAttr("dismiss")
 
   def cancel = Buttons.secondary.amend(dismissAttr("true"))
+
+  /** Título e botão de fechar. */
+  def header(title: String)(close: Modifier[HtmlElement])(using Dictionary): HtmlElement = {
+    div(
+      cls("panel-header"),
+      h2(title),
+      IconButton.close(close),
+    )
+  }
 
   def apply(opened: Signal[Boolean], content: Signal[HtmlElement]): Signal[Option[HtmlElement]] = opened.map(Option.when(_)(render(content)))
 

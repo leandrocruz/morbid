@@ -37,6 +37,7 @@ def main(): Unit = {
     .bind [MedullaApp      ] .to[DefaultMedullaApp[UID]]
     .build[MedullaApp] { app =>
       lazy val container = document.getElementById("app")
+      Tooltip.install()
       renderOnDomContentLoaded(container, app.rootElement)
     }
 }

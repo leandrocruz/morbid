@@ -157,7 +157,7 @@ object LoginView {
     }
 
     def errorView = child.maybe <-- error.signal.map(_.map(msg =>
-      div(cls("text-sm text-admin-error-fg text-center"), msg)
+      ErrorText.box(msg)
     ))
 
     def renderForm(current: Mode): HtmlElement = current match

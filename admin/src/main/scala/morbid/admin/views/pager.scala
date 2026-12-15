@@ -30,8 +30,7 @@ object Pager {
       button(
         typ("button"),
         cls("page"),
-        title(label),
-        aria.label(label),
+        Tooltip(label),
         disabled(!enabled),
         MaterialIcon(icon),
         onClick --> { _ => goTo(target) },

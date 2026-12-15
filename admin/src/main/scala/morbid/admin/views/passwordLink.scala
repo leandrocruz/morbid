@@ -48,11 +48,7 @@ object PasswordLink {
         link.set(Some(r))
       },
       start --> trigger,
-      div(
-        cls("flex items-center justify-between p-6 border-b border-gray-200"),
-        h2(cls("text-lg font-semibold text-admin-text"), title),
-        button(cls("text-admin-muted hover:text-admin-text"), MaterialIcon("close"), onClick.mapToUnit --> close)
-      ),
+      SidePanel.header(title)(onClick.mapToUnit --> close),
       div(
         cls("flex flex-col gap-4 p-6 flex-1"),
         p(cls("text-sm"), intro),

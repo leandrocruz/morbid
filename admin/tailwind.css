@@ -354,3 +354,179 @@ a.admin-logo .tag {
         display: none;
     }
 }
+
+/* Aviso na barra do topo: ocupa só o espaço livre à esquerda dos controles. Em tela estreita, vai para o rodapé */
+div.notice-area {
+    @apply flex-1 min-w-0 flex justify-end max-lg:fixed max-lg:inset-x-4 max-lg:bottom-4 max-lg:justify-center max-lg:z-20 pointer-events-none;
+}
+
+div.notice {
+    --tone     : var(--color-admin-success-fg);
+    --tone-soft: var(--color-admin-success-bg);
+    @apply pointer-events-auto relative flex items-center gap-3 min-w-0 max-w-xl min-h-13 py-1 pl-2.5 pr-2 rounded-2xl overflow-hidden text-admin-text;
+    background: linear-gradient(100deg, var(--tone-soft), var(--color-admin-card) 75%);
+    border: 1px solid color-mix(in srgb, var(--tone) 28%, transparent);
+    box-shadow: 0 6px 20px -6px color-mix(in srgb, var(--tone) 40%, transparent);
+    animation: notice-in 450ms cubic-bezier(0.34, 1.5, 0.64, 1);
+}
+
+div.notice.is-error {
+    --tone     : var(--color-admin-error-fg);
+    --tone-soft: var(--color-admin-error-bg);
+}
+
+div.notice.is-leaving {
+    @apply opacity-0 translate-x-4 transition-all duration-200;
+}
+
+div.notice .notice-icon {
+    @apply shrink-0 flex items-center justify-center w-8 h-8 rounded-full text-admin-card;
+    background: var(--tone);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--tone) 15%, transparent);
+    animation: notice-pop 450ms 120ms cubic-bezier(0.34, 1.8, 0.64, 1) backwards;
+}
+
+div.notice .notice-text {
+    @apply min-w-0 pr-2;
+}
+
+div.notice .notice-title {
+    @apply text-sm font-semibold leading-tight;
+    color: var(--tone);
+}
+
+div.notice .notice-detail {
+    @apply text-xs leading-tight mt-0.5 line-clamp-2 wrap-anywhere;
+}
+
+div.notice .notice-close {
+    @apply shrink-0 flex p-1 rounded-full text-admin-muted cursor-pointer transition-colors hover:bg-admin-hover/40 hover:text-admin-text;
+}
+
+div.notice .notice-time {
+    @apply absolute left-0 bottom-0 h-0.5 w-full origin-left opacity-60;
+    background: var(--tone);
+    animation: notice-time linear forwards;
+}
+
+/* Com o mouse em cima, a contagem recomeça ao sair */
+div.notice:hover .notice-time {
+    animation: none;
+}
+
+@keyframes notice-in {
+    from { opacity: 0; transform: translateX(32px) scale(0.96); }
+}
+
+@keyframes notice-pop {
+    from { transform: scale(0); }
+}
+
+@keyframes notice-time {
+    to { transform: scaleX(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    div.notice, div.notice .notice-icon, div.confirm-balloon { animation: none; }
+}
+
+div.error-box {
+    @apply flex items-start gap-2 p-3 rounded-lg text-sm leading-5 bg-admin-error-bg text-admin-error-fg;
+}
+
+/* Explicação dos botões que só têm ícone (tooltip.scala) */
+div.tooltip {
+    @apply fixed z-60 max-w-64 py-1 px-2.5 rounded-lg bg-admin-text text-admin-card text-xs font-medium leading-5 shadow-lg pointer-events-none opacity-0 translate-y-1;
+}
+
+div.tooltip.is-below {
+    @apply -translate-y-1;
+}
+
+div.tooltip.is-visible {
+    @apply opacity-100 translate-y-0 transition-[opacity,translate] duration-150;
+}
+
+div.tooltip::after {
+    content: "";
+    @apply absolute w-2 h-2 -ml-1 -bottom-1 rotate-45 rounded-[1px] bg-admin-text;
+    left: var(--arrow);
+}
+
+div.tooltip.is-below::after {
+    @apply bottom-auto -top-1;
+}
+
+/* IconButton e RowActions. A margem negativa dá área de clique maior sem afastar os ícones */
+button.icon-button {
+    @apply flex p-1 -m-1 rounded-lg text-admin-muted cursor-pointer transition-colors hover:bg-admin-hover/40 hover:text-admin-text;
+}
+
+button.icon-button.is-danger {
+    @apply hover:bg-admin-error-bg hover:text-admin-error-fg;
+}
+
+div.row-actions {
+    @apply flex items-center gap-2;
+}
+
+div.panel-header {
+    @apply flex items-center justify-between p-6 border-b border-gray-200;
+}
+
+div.panel-header h2 {
+    @apply text-lg font-semibold text-admin-text;
+}
+
+/* Confirmação de exclusão, em um balão que aponta para a lixeira (deleteButton.scala) */
+div.confirm-balloon {
+    @apply fixed z-40 flex flex-col gap-4 w-88 max-w-[calc(100vw-16px)] p-4 rounded-2xl border border-admin-border bg-admin-card text-admin-text text-sm whitespace-normal shadow-2xl;
+    transform-origin: var(--arrow) 100%;
+    animation: confirm-in 220ms cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+
+div.confirm-balloon.is-below {
+    transform-origin: var(--arrow) 0;
+}
+
+div.confirm-balloon::after {
+    content: "";
+    @apply absolute w-3.5 h-3.5 -ml-[7px] -bottom-2 rotate-45 rounded-br-sm border-r border-b border-admin-border bg-admin-card;
+    left: var(--arrow);
+}
+
+div.confirm-balloon.is-below::after {
+    @apply bottom-auto -top-2 rounded-br-none rounded-tl-sm border-r-0 border-b-0 border-l border-t;
+}
+
+div.confirm-balloon .confirm-content {
+    @apply flex items-start gap-3;
+}
+
+div.confirm-balloon .confirm-icon {
+    @apply shrink-0 flex items-center justify-center w-10 h-10 rounded-full bg-admin-error-bg text-admin-error-fg;
+}
+
+div.confirm-balloon .confirm-title {
+    @apply font-semibold leading-5;
+}
+
+div.confirm-balloon .confirm-message {
+    @apply mt-1 leading-5 text-admin-muted wrap-anywhere;
+}
+
+div.confirm-balloon .confirm-actions {
+    @apply flex justify-end gap-2;
+}
+
+div.confirm-balloon button.medulla {
+    @apply py-1.5;
+}
+
+button.medulla.primary.is-danger {
+    @apply bg-admin-error-fg text-admin-card hover:bg-red-700;
+}
+
+@keyframes confirm-in {
+    from { opacity: 0; transform: scale(0.85); }
+}

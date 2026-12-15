@@ -22,7 +22,6 @@ object AccountAppsView {
   def render(acc: AccountId)(using dict: Dictionary, fetcher: Fetcher): HtmlElement = {
 
     val data    = Var(Option.empty[Try[State]])
-    val error   = Var(Option.empty[String])
     val busy    = Var(Set.empty[ApplicationCode])
 
     val loadFlow: EventStream[Try[State]] =
@@ -40,7 +39,6 @@ object AccountAppsView {
     val toggleFlow: EventStream[(ApplicationCode, Boolean, Try[Boolean])] =
       toggleBus.events.flatMapMerge { case (code, enable) =>
         busy.update(_ + code)
-        error.set(None)
         val call =
           if enable then fetcher.execute(Endpoints.linkAccountApp  (acc, code))
           else           fetcher.execute(Endpoints.unlinkAccountApp(acc, code))
@@ -54,11 +52,12 @@ object AccountAppsView {
           case Success(_) =>
             data.update {
               case Some(Success(st)) =>
+                st.all.find(_.code == code).foreach(app => Notice.success(dict.noticeApp(enable), ApplicationName.value(app.name)))
                 val next = if enable then st.linked + code else st.linked - code
                 Some(Success(st.copy(linked = next)))
               case other => other
             }
-          case Failure(err) => error.set(Some(ErrorText.of(err)))
+          case Failure(err) => Notice.error(dict.noticeError, ErrorText.of(err))
     }
 
     def toggleFor(app: ApplicationResponse, linked: Set[ApplicationCode], admin: Boolean): HtmlElement = {
@@ -88,7 +87,7 @@ object AccountAppsView {
 
     val status = data.signal.map {
       case None               => (false, Some(div(dict.loading)))
-      case Some(Failure(err)) => (false, Some(div(s"${dict.loadError}: ${ErrorText.of(err)}")))
+      case Some(Failure(err)) => (false, Some(ErrorText.loading(err)))
       case _                  => (true , None)
     }
 
@@ -96,15 +95,10 @@ object AccountAppsView {
       div(cls("admin-card"), tbl.render(rows))
     }
 
-    val errorView = child.maybe <-- error.signal.map(_.map(msg =>
-      div(cls("text-sm text-admin-error-fg mb-2"), msg)
-    ))
-
     div(
       loadFlow.map(Some(_)) --> data,
       toggleFlow --> toggleObserver,
       PageHeader.render(dict.accountAppsTitle, s"${dict.accountAppsSubtitle} (acc #${AccountId.value(acc)})"),
-      errorView,
       child.maybe <-- status.map(_._2),
       child.maybe <-- status.map(_._1).map(renderTable),
     )

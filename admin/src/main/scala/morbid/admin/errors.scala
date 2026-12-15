@@ -9,6 +9,7 @@ import zio.json.*
 import scala.concurrent.ExecutionContext
 import scala.scalajs.js
 import scala.util.{Failure, Try}
+import morbid.admin.views.MaterialIcon
 
 /** Erro devolvido pelo admin-api: o status HTTP e a mensagem e o código (MorbidError) do UnifiedErrorFormat. Status 0 = sem resposta. */
 case class ApiException(status: Int, message: String, code: Option[Int] = None) extends Exception(message)
@@ -120,5 +121,16 @@ object ErrorText {
     case s if s >= 500       => dict.errorInternal
     case _                   => message
 
-  def render(err: Throwable)(using Dictionary): HtmlElement = div(cls("text-sm text-admin-error-fg"), of(err))
+  def render(err: Throwable)(using Dictionary): HtmlElement = box(of(err))
+
+  def loading(err: Throwable)(using dict: Dictionary): HtmlElement = box(s"${dict.loadError}: ${of(err)}")
+
+  def box(text: String): HtmlElement = {
+    div(
+      cls("error-box"),
+      role("alert"),
+      MaterialIcon("error", "text-xl! leading-5! shrink-0"),
+      span(text),
+    )
+  }
 }

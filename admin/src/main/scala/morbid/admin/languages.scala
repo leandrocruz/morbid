@@ -194,14 +194,13 @@ trait Dictionary {
   def passwordSubtitle       = "Choose a new password"
   def passwordRequired       = "Password is required"
   def passwordMinLength      = "Password must have at least 6 characters"
-  def passwordChanged        = "Password changed"
   def passwordReset          = "Reset Password"
   def passwordResetTitle     = "Reset Password"
   def passwordResetMessage   = "Clicking the button below will generate a password reset link."
   def passwordResetInfo      = "Link created. Send it to the user so they can reset their password."
   def passwordLinkRetry      = "Generate again"
+  def tipPasswordLink        = "Generate password link"
   def pinTitle               = "Set PIN"
-  def pinChanged             = "PIN changed"
   def pinMinLength           = "PIN must have at least 4 digits"
   def copyLink               = "Copy Link"
 
@@ -222,6 +221,7 @@ trait Dictionary {
   def account            = "Account"
   def confirm            = "Confirm"
   def deleteTitle        = "Delete Confirmation"
+  def revokeMessage(name: String) = s"Are you sure you want to revoke the API key '$name'? This action cannot be undone."
   def deleteMessage(name: String) = s"Are you sure you want to delete '$name'? This action cannot be undone."
   def groups             = "Groups"
   def search             = "Search..."
@@ -233,6 +233,24 @@ trait Dictionary {
   // Errors
   def loadError                = "Load error"
   def errorInvalid             = "Invalid data"
+  private def noticeItem(item: NoticeItem) = item match {
+    case NoticeItem.Account     => "Account"
+    case NoticeItem.User        => "User"
+    case NoticeItem.Application => "Application"
+    case NoticeItem.Tenant      => "Tenant"
+    case NoticeItem.Provider    => "Provider"
+    case NoticeItem.Group       => "Group"
+    case NoticeItem.ApiKey      => "API key"
+  }
+
+  def noticeCreated(item: NoticeItem) = s"${noticeItem(item)} created!"
+  def noticeUpdated(item: NoticeItem) = s"${noticeItem(item)} saved!"
+  def noticeDeleted(item: NoticeItem) = s"${noticeItem(item)} ${if item == NoticeItem.ApiKey then "revoked" else "deleted"}!"
+  def noticePassword                  = "Password changed!"
+  def noticePin                       = "PIN changed!"
+  def noticeApp(enabled: Boolean)     = s"App ${if enabled then "enabled" else "disabled"}!"
+  def noticeError                     = "That did not work"
+
   def errorInvalidEmail        = "This email is not valid. Example: name@company.com."
   def errorInvalidPassword     = "The password must have at least 6 characters."
   def errorInvalidPin          = "The PIN must have at least 4 digits."
@@ -390,6 +408,7 @@ case class Portuguese(language: Language) extends Dictionary {
   override def groups             = "Grupos"
   override def confirm            = "Confirmar"
   override def deleteTitle        = "Confirmação de Exclusão"
+  override def revokeMessage(name: String) = s"Tem certeza que deseja revogar a chave de API '$name'? Esta ação não pode ser desfeita."
   override def deleteMessage(name: String) = s"Tem certeza que deseja excluir '$name'? Esta ação não pode ser desfeita."
   override def search             = "Buscar..."
   override def showing(n: Int)    = s"Exibindo $n registros"
@@ -400,6 +419,29 @@ case class Portuguese(language: Language) extends Dictionary {
   // Erros
   override def loadError                = "Falha ao carregar"
   override def errorInvalid             = "Dados inválidos"
+  private def noticeItem(item: NoticeItem) = item match { // (nome, final do particípio)
+    case NoticeItem.Account     => ("Conta"       , "a")
+    case NoticeItem.User        => ("Usuário"     , "o")
+    case NoticeItem.Application => ("Aplicação"   , "a")
+    case NoticeItem.Tenant      => ("Tenant"      , "o")
+    case NoticeItem.Provider    => ("Provedor"    , "o")
+    case NoticeItem.Group       => ("Grupo"       , "o")
+    case NoticeItem.ApiKey      => ("Chave de API", "a")
+  }
+
+  private def notice(item: NoticeItem, verb: String) = {
+    val (noun, end) = noticeItem(item)
+    s"$noun $verb$end!"
+  }
+
+  override def noticeCreated(item: NoticeItem) = notice(item, "criad")
+  override def noticeUpdated(item: NoticeItem) = notice(item, "salv")
+  override def noticeDeleted(item: NoticeItem) = notice(item, if item == NoticeItem.ApiKey then "revogad" else "excluíd")
+  override def noticePassword                  = "Senha alterada!"
+  override def noticePin                       = "PIN alterado!"
+  override def noticeApp(enabled: Boolean)     = s"App ${if enabled then "ativado" else "desativado"}!"
+  override def noticeError                     = "Não deu certo"
+
   override def errorInvalidEmail        = "Este email não é válido. Exemplo: nome@empresa.com.br."
   override def errorInvalidPassword     = "A senha precisa ter pelo menos 6 caracteres."
   override def errorInvalidPin          = "O PIN precisa ter pelo menos 4 números."
@@ -483,14 +525,13 @@ case class Portuguese(language: Language) extends Dictionary {
   override def passwordSubtitle       = "Escolha uma nova senha"
   override def passwordRequired       = "Senha é obrigatória"
   override def passwordMinLength      = "A senha deve ter pelo menos 6 caracteres"
-  override def passwordChanged        = "Senha alterada"
   override def passwordReset          = "Redefinir senha"
   override def passwordResetTitle     = "Redefinir senha"
   override def passwordResetMessage   = "Ao clicar no botão abaixo, o link para redefinição de senha será gerado."
   override def passwordResetInfo      = "Link criado. Envie-o para o usuário redefinir a senha."
   override def passwordLinkRetry      = "Gerar de novo"
+  override def tipPasswordLink        = "Gerar link de senha"
   override def pinTitle               = "Definir PIN"
-  override def pinChanged             = "PIN alterado"
   override def pinMinLength           = "O PIN deve ter ao menos 4 dígitos"
   override def copyLink               = "Copiar link"
 

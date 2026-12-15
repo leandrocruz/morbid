@@ -40,9 +40,9 @@ object TopBar {
         onClick --> { _ => () }, // TODO: mobile menu
         MaterialIcon("menu")
       ),
-      div(cls("flex-1")),
+      Notice.render,
       div(
-        cls("flex items-center gap-3"),
+        cls("flex items-center gap-3 shrink-0 ml-auto"),
         div(
           cls("inline-flex items-center"),
           display <-- selectorDisplay,
@@ -51,9 +51,8 @@ object TopBar {
         LanguageMenu.render,
         button(
           typ("button"),
-          cls("flex text-admin-muted hover:text-admin-text transition-colors cursor-pointer"),
-          title        <-- Theme.isDark.signal.map(if _ then dict.themeLight else dict.themeDark),
-          aria.label   <-- Theme.isDark.signal.map(if _ then dict.themeLight else dict.themeDark),
+          cls("icon-button"),
+          Tooltip(Theme.isDark.signal.map(if _ then dict.themeLight else dict.themeDark)),
           child        <-- Theme.isDark.signal.map(dark => MaterialIcon(if dark then "light_mode" else "dark_mode")),
           onClick --> { _ => Theme.toggle() },
         ),
@@ -61,11 +60,7 @@ object TopBar {
           cls("text-sm text-admin-muted"),
           user.email
         ),
-        button(
-          cls("text-sm text-admin-muted hover:text-admin-text transition-colors"),
-          onClick.mapToUnit --> logoutTrigger,
-          MaterialIcon("logout", "text-lg")
-        )
+        IconButton("logout", dict.logout)(onClick.mapToUnit --> logoutTrigger),
       )
     )
   }

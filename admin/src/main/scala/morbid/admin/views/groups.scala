@@ -23,7 +23,6 @@ object GroupsView {
   private sealed trait ModalMode
   private case object Closed                            extends ModalMode
   private case object CreateMode                        extends ModalMode
-  private case class DeleteMode(group: GroupResponse)   extends ModalMode
 
   def render(acc: AccountId)(using dict: Dictionary, fetcher: Fetcher): HtmlElement = {
 
@@ -35,7 +34,7 @@ object GroupsView {
     val appsFlow = fetcher.execute(Endpoints.listAccountApps(acc))
     val apps     = Var(Option.empty[Try[Seq[ApplicationResponse]]])
 
-    def columns(mode: Var[ModalMode], canWrite: Signal[Boolean]) = Seq(
+    def columns(events: EventBus[CrudEvent], canWrite: Signal[Boolean]) = Seq(
       DataTable.Column[GroupResponse](dict.columnName   , it => span(GroupName.value(it.name))).sortBy(it => GroupName.value(it.name)),
       DataTable.Column[GroupResponse](dict.columnCode   , it => span(cls("font-mono text-xs"), GroupCode.value(it.code))).sortBy(it => GroupCode.value(it.code)),
       DataTable.Column[GroupResponse](dict.columnRoles  , it => Pills.of(it.roles.map(r => RoleCode.value(r)))).sortBy(it => it.roles.map(RoleCode.value).mkString(" ")),
@@ -52,11 +51,8 @@ object GroupsView {
         )
       ),
       DataTable.Column[GroupResponse](dict.columnActions, it =>
-        div(
-          cls("flex items-center gap-2"),
-          child.maybe <-- canWrite.map(Option.when(_)(
-            button(cls("cursor-pointer text-admin-muted hover:text-admin-error-fg"), MaterialIcon("delete", "text-lg"), onClick.mapTo(DeleteMode(it)) --> mode)
-          )),
+        RowActions.render(canWrite)(
+          DeleteButton.render(NoticeItem.Group, GroupName.value(it.name))(pickedApp.now().fold(EventStream.empty)(app => fetcher.execute(Endpoints.deleteGroup(app, it.code)))) { events.emit(Deleted(it.code)) },
         )
       ),
     )
@@ -83,7 +79,7 @@ object GroupsView {
       case _                           => false
     }
 
-    val tbl     = DataTable.simple(columns(mode, canWrite), _.id)
+    val tbl     = DataTable.simple(columns(events, canWrite), _.id)
     val rows    = changes.combineWith(data).map {
       case (chs, Some(Success(items))) => applyChanges(chs, items).sortBy(g => GroupName.value(g.name))
       case _                           => Seq.empty[GroupResponse]
@@ -97,7 +93,7 @@ object GroupsView {
     val status = pickedApp.signal.combineWith(data.signal).map {
       case (None,    _)                       => (false, Some(div(cls("text-sm text-admin-muted"), dict.groupsNoApps)))
       case (_,       None)                    => (false, Some(div(dict.loading)))
-      case (_,       Some(Failure(err)))      => (false, Some(div(s"${dict.loadError}: ${ErrorText.of(err)}")))
+      case (_,       Some(Failure(err)))      => (false, Some(ErrorText.loading(err)))
       case (_,       Some(Success(_)))        => (true , None)
     }
 
@@ -106,7 +102,6 @@ object GroupsView {
     val modalContent = mode.signal.combineWith(pickedApp.signal).map {
       case (Closed,          _)             => div()
       case (CreateMode,      Some(appCode)) => renderCreateModal(appCode, mode, events)
-      case (DeleteMode(g),   Some(appCode)) => renderDeleteModal(appCode, g, mode, events)
       case _                                => div()
     }
 
@@ -195,19 +190,16 @@ object GroupsView {
     div(
       med.wire,
       med.onlySuccesses.map(Created(_)) --> events,
+      med.onlySuccesses --> { it => Notice.created(NoticeItem.Group, GroupName.value(it.name)) },
       med.onlySuccesses.mapTo(Closed) --> mode,
       cls("flex flex-col h-full"),
-      div(
-        cls("flex items-center justify-between p-6 border-b border-gray-200"),
-        h2(cls("text-lg font-semibold text-admin-text"), dict.groupsNew),
-        button(cls("text-admin-muted hover:text-admin-text"), MaterialIcon("close"), onClick.mapTo(Closed) --> mode)
-      ),
+      SidePanel.header(dict.groupsNew)(onClick.mapTo(Closed) --> mode),
       div(
         cls("flex flex-col gap-4 p-6 flex-1"),
         div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnName), Input.basic(name)),
         div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnCode + " (opcional)"), Input.basic(code)),
       ),
-      child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), ErrorText.of(err))),
+      child <-- med.onlyErrors.map(err => div(cls("px-6 pb-6"), ErrorText.render(err))),
       div(
         cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
         SidePanel.cancel.amend(dict.cancel, disabled <-- med.working, onClick.mapTo(Closed) --> mode),
@@ -216,49 +208,6 @@ object GroupsView {
     )
   }
 
-  private def renderDeleteModal(
-    app    : ApplicationCode,
-    group  : GroupResponse,
-    mode   : Var[ModalMode],
-    events : EventBus[CrudEvent]
-  )(using dict: Dictionary, fetcher: Fetcher): HtmlElement = {
-
-    val trigger = EventBus[Unit]()
-    val result  = trigger.events.flatMapSwitch { _ => fetcher.execute(Endpoints.deleteGroup(app, group.code)) }
-    val busy    = Var(false)
-    val error   = Var(Option.empty[Throwable])
-
-    div(
-      trigger.events.mapTo(true) --> busy,
-      trigger.events.mapTo(None) --> error,
-      result --> { r =>
-        busy.set(false)
-        r match
-          case Success(_)   => events.emit(Deleted(group.code)); mode.set(Closed)
-          case Failure(err) => error.set(Some(err))
-      },
-      cls("flex flex-col h-full"),
-      div(
-        cls("flex items-center justify-between p-6 border-b border-gray-200"),
-        h2(cls("text-lg font-semibold text-admin-error-fg"), dict.deleteTitle),
-        button(cls("text-admin-muted hover:text-admin-text"), MaterialIcon("close"), onClick.mapTo(Closed) --> mode)
-      ),
-      div(
-        cls("flex flex-col gap-4 p-6 flex-1"),
-        div(
-          cls("flex items-center gap-3 p-4 bg-red-50 rounded-lg"),
-          MaterialIcon("warning", "text-admin-error-fg text-2xl"),
-          p(cls("text-sm text-admin-text"), dict.deleteMessage(GroupName.value(group.name)))
-        ),
-        child.maybe <-- error.signal.map(_.map(ErrorText.render)),
-      ),
-      div(
-        cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
-        SidePanel.cancel.amend(dict.cancel, disabled <-- busy.signal, onClick.mapTo(Closed) --> mode),
-        Buttons.primary.amend(cls("!bg-admin-error-fg hover:!bg-red-700"), dict.confirm, disabled <-- busy.signal, onClick.mapToUnit --> trigger),
-      )
-    )
-  }
 }
 
 object GroupUsersView {
@@ -276,7 +225,7 @@ object GroupUsersView {
 
     val content = data.signal.map {
       case None                  => div(dict.loading)
-      case Some(Failure(err))    => div(s"${dict.loadError}: ${ErrorText.of(err)}")
+      case Some(Failure(err))    => ErrorText.loading(err)
       case Some(Success(items))  => DataTable.simple(columns, _.id).render(Signal.fromValue(items.sortBy(u => Email.value(u.email))))
     }
 
@@ -304,7 +253,7 @@ object RolesListView {
 
     val content = data.signal.map {
       case None                  => div(dict.loading)
-      case Some(Failure(err))    => div(s"${dict.loadError}: ${ErrorText.of(err)}")
+      case Some(Failure(err))    => ErrorText.loading(err)
       case Some(Success(result)) => DataTable.simple(columns, _.id).render(Signal.fromValue(result.sortBy(r => RoleName.value(r.name))))
     }
 

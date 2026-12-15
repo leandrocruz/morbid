@@ -79,8 +79,7 @@ object Breadcrumb {
             a(
               cls("flex rounded p-1 -ml-1 hover:bg-admin-hover hover:text-admin-text"),
               AdminRouter.instance.linkTo(parent),
-              title(dict.back),
-              aria.label(dict.back),
+              Tooltip(dict.back),
               MaterialIcon("arrow_back", "breadcrumb-back"),
             ),
             trail(page).zipWithIndex.flatMap { (item, i) => Option.when(i > 0)(span("/")).toSeq :+ item },

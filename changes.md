@@ -47,6 +47,11 @@
  - [Caio] Criar grupo com papel inexistente (`RoleNotFound` 603) ou chave de API com grupo inexistente responde 404 antes de gravar. Antes o item era ignorado, e a chave saía sem a permissão pedida. **`POST /group` e `/group/delete` também são usados pelo presto-console**: só mudam respostas que antes eram 500, o nome vazio e o papel inexistente na criação
  - [Caio] admin: as mensagens de campo inválido aparecem traduzidas e dizem o que corrigir (`InvalidField`, compartilhado com o servidor)
  - [Caio] admin: os painéis de senha e de PIN mostram o tamanho mínimo, e os painéis laterais têm largura fixa
+ - [Caio] admin: balão de aviso na barra do topo depois de criar, salvar, excluir, trocar senha ou PIN e ligar ou desligar app (`Notice`). Não cobre a tela, some sozinho e espera com o mouse em cima. Senha e PIN não abrem mais uma segunda tela de confirmação
+ - [Caio] admin: os erros nos painéis e no carregamento aparecem em uma caixa com ícone (`ErrorText.box`)
+ - [Caio] admin: tooltip em todos os botões que só têm ícone (ações das tabelas, fechar, sair, voltar, tema, limpar filtro e páginas), com o mouse ou com o teclado (`Tooltip`)
+ - [Caio] admin: componentes `IconButton` (botão só com ícone, com tooltip obrigatório), `RowActions` (coluna de ações) e `SidePanel.header` no lugar do código repetido em cada tela
+ - [Caio] admin: a confirmação de exclusão (e de revogação da chave de API) abre em um balão que aponta para a lixeira, no lugar do painel lateral. O componente `DeleteButton` substitui o código repetido em sete telas
 
 ## Release v3.3.0
 LTS: 13/12/2026

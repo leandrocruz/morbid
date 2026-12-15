@@ -3,7 +3,7 @@ package morbid.admin.views
 import com.raquo.laminar.api.L
 import com.raquo.laminar.api.L.*
 import medulla.ui.inputs.InputVar
-import morbid.admin.{Dictionary, Session}
+import morbid.admin.{Dictionary, Session, Tooltip}
 
 import scala.util.{Failure, Try}
 
@@ -77,8 +77,7 @@ object FilterInput {
     def clear = button(
       typ("button"),
       cls("absolute right-2.5 top-1/2 -translate-y-1/2 flex p-0.5 cursor-pointer text-gray-400 hover:text-admin-text"),
-      title(dict.filterClearField),
-      aria.label(dict.filterClearField),
+      Tooltip(dict.filterClearField),
       MaterialIcon("close", "filter-clear"),
       onClick --> { _ =>
         onText("")
