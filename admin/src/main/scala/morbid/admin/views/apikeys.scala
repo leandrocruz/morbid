@@ -3,8 +3,6 @@ package morbid.admin.views
 import com.raquo.laminar.api.L.*
 import medulla.fetch.Fetcher
 import medulla.ui.inputs.{InputVar, given}
-import medulla.ui.modal.Modal
-import medulla.ui.table.DataTable
 import medulla.ui.{Buttons, Input}
 import medulla.utils.Mediator
 import morbid.admin.*
@@ -42,9 +40,9 @@ object ApiKeysView {
     }
 
     def columns(mode: Var[ModalMode]) = Seq(
-      DataTable.Column[ApiKeyResponse](dict.columnEmail  , it => span(Email.value(it.email))),
-      DataTable.Column[ApiKeyResponse](dict.columnCode   , it => span(cls("font-mono text-xs"), UserCode.value(it.code))),
-      DataTable.Column[ApiKeyResponse](dict.columnStatus , it => StatusLabel.render(it.active)),
+      DataTable.Column[ApiKeyResponse](dict.columnEmail  , it => span(Email.value(it.email))).sortBy(it => Email.value(it.email)),
+      DataTable.Column[ApiKeyResponse](dict.columnCode   , it => span(cls("font-mono text-xs"), UserCode.value(it.code))).sortBy(it => UserCode.value(it.code)),
+      DataTable.Column[ApiKeyResponse](dict.columnStatus , it => StatusLabel.render(it.active)).sortBy(it => StatusLabel.text(it.active)),
       DataTable.Column[ApiKeyResponse](dict.columnActions, it => actionBtns(mode, it)),
     )
 
@@ -58,7 +56,7 @@ object ApiKeysView {
     val data    = Var(Option.empty[Try[Seq[ApiKeyResponse]]])
     val mode    = Var(Closed.asInstanceOf[ModalMode])
     val events  = EventBus[CrudEvent]()
-    val changes = events.events.scanLeft(Seq.empty[CrudEvent])(_ :+ _)
+    val changes = AppScoped.changes(events.events)
     val tbl     = DataTable.simple(columns(mode), _.id)
     val rows    = changes.combineWith(data).map {
       case (chs, Some(Success(items))) => applyChanges(chs, items).sortBy(k => Email.value(k.email))
@@ -71,7 +69,7 @@ object ApiKeysView {
 
     val status = data.signal.map {
       case None               => (false, Some(div(dict.loading)))
-      case Some(Failure(err)) => (false, Some(div(s"Load Error: ${err.getMessage}")))
+      case Some(Failure(err)) => (false, Some(div(s"${dict.loadError}: ${ErrorText.of(err)}")))
       case _                  => (true , None)
     }
 
@@ -83,7 +81,7 @@ object ApiKeysView {
     }
 
     def renderTable(loaded: Boolean) = Option.when(loaded) {
-      div(cls("admin-card"), tbl.render(rows))
+      StatusTable.render(rows, feminine = true)(_.active)(tbl.render)
     }
 
     val headerAction = div(
@@ -93,11 +91,11 @@ object ApiKeysView {
     )
 
     div(
-      fetcher.execute(Endpoints.listApiKeys(acc)).map(Some(_)) --> data,
+      AppScoped.load(fetcher.execute(Endpoints.listApiKeys(acc))) --> data,
       PageHeader.render(dict.apiKeysTitle, s"${dict.apiKeysSubtitle} (acc #${AccountId.value(acc)})", headerAction),
       child.maybe <-- status.map(_._2),
       child.maybe <-- status.map(_._1).map(renderTable),
-      child.maybe <-- Modal(opened, modalContent),
+      child.maybe <-- SidePanel(opened, modalContent),
     )
   }
 
@@ -118,14 +116,14 @@ object ApiKeysView {
       case None       => EventStream.fromValue(Option.empty[Try[Seq[GroupResponse]]])
     }
 
+    def validDays(text: String): Try[Option[Int]] = text.trim match
+      case "" => Success(None)
+      case s  => s.toIntOption.filter(d => d >= 1 && d <= ApiKeyMaxDays).map(d => Success(Some(d))).getOrElse(Failure(Exception(dict.apiKeysDaysInvalid(ApiKeyMaxDays))))
+
     val req = email.must.combineWith(days.signal, selected.signal).map { (emailTry, daysStr, chosen) =>
       emailTry.flatMap { theEmail =>
         if Email.value(theEmail).isBlank then Failure(Exception(dict.usersEmailRequired))
-        else
-          val maybeDays = daysStr.trim match
-            case "" => None
-            case s  => s.toIntOption
-          Success(CreateApiKeyBody(email = theEmail, name = None, days = maybeDays, groups = chosen.toList))
+        else validDays(daysStr).map { maybeDays => CreateApiKeyBody(email = theEmail, name = None, days = maybeDays, groups = chosen.toList) }
       }
     }
 
@@ -151,7 +149,7 @@ object ApiKeysView {
     val groupsSection = groups.signal.combineWith(Session.selectedApp.signal).map {
       case (_, None)                              => div(cls("text-sm text-admin-muted"), dict.apiKeysSelectAppFirst)
       case (None, _)                              => div(cls("text-sm text-admin-muted"), dict.loading)
-      case (Some(Failure(err)), _)                => div(cls("text-sm text-admin-error-fg"), err.getMessage)
+      case (Some(Failure(err)), _)                => div(cls("text-sm text-admin-error-fg"), ErrorText.of(err))
       case (Some(Success(items)), _) if items.isEmpty => div(cls("text-sm text-admin-muted"), dict.apiKeysGroupsEmpty)
       case (Some(Success(items)), _)              =>
         div(
@@ -182,11 +180,15 @@ object ApiKeysView {
           label(cls("block text-sm font-medium text-admin-text mb-1"), dict.apiKeysDays),
           input(
             cls("medulla"),
-            typ("number"),
+            typ("text"), // no "number", o navegador entrega um texto inválido como vazio
+            inputMode("numeric"),
             placeholder("365"),
             controlled(value <-- days.signal, onInput.mapToValue --> days)
           ),
-          p(cls("text-xs text-admin-muted mt-1"), dict.apiKeysDaysHint),
+          child <-- days.signal.map(validDays).map {
+            case Failure(err) => p(cls("text-xs text-admin-error-fg mt-1"), err.getMessage)
+            case _            => p(cls("text-xs text-admin-muted mt-1"), dict.apiKeysDaysHint)
+          },
         ),
         div(
           label(cls("block text-sm font-medium text-admin-text mb-1"), dict.apiKeysGroups),
@@ -194,10 +196,10 @@ object ApiKeysView {
           p(cls("text-xs text-admin-muted mt-1"), dict.apiKeysGroupsHint),
         ),
       ),
-      child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), err.getMessage)),
+      child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), ErrorText.of(err))),
       div(
         cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
-        Buttons.secondary.amend(dict.cancel, disabled <-- med.disabled, onClick.mapTo(Closed) --> mode),
+        SidePanel.cancel.amend(dict.cancel, disabled <-- med.working, onClick.mapTo(Closed) --> mode),
         Buttons.primary.amend(dict.save, disabled <-- med.disabled, onClick.mapToUnit --> med.trigger),
       )
     )
@@ -250,14 +252,16 @@ object ApiKeysView {
     val trigger = EventBus[Unit]()
     val result  = trigger.events.flatMapSwitch { _ => fetcher.execute(Endpoints.deleteApiKey(acc, item.code)) }
     val busy    = Var(false)
+    val error   = Var(Option.empty[Throwable])
 
     div(
       trigger.events.mapTo(true) --> busy,
+      trigger.events.mapTo(None) --> error,
       result --> { r =>
         busy.set(false)
         r match
-          case Success(_) => events.emit(Revoked(item.code)); mode.set(Closed)
-          case Failure(_) => ()
+          case Success(_)   => events.emit(Revoked(item.code)); mode.set(Closed)
+          case Failure(err) => error.set(Some(err))
       },
       cls("flex flex-col h-full"),
       div(
@@ -272,10 +276,11 @@ object ApiKeysView {
           MaterialIcon("warning", "text-admin-error-fg text-2xl"),
           p(cls("text-sm text-admin-text"), dict.deleteMessage(Email.value(item.email)))
         ),
+        child.maybe <-- error.signal.map(_.map(ErrorText.render)),
       ),
       div(
         cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
-        Buttons.secondary.amend(dict.cancel, disabled <-- busy.signal, onClick.mapTo(Closed) --> mode),
+        SidePanel.cancel.amend(dict.cancel, disabled <-- busy.signal, onClick.mapTo(Closed) --> mode),
         Buttons.primary.amend(cls("!bg-admin-error-fg hover:!bg-red-700"), dict.confirm, disabled <-- busy.signal, onClick.mapToUnit --> trigger),
       )
     )

@@ -48,14 +48,14 @@ object TopBar {
           display <-- selectorDisplay,
           appSelector,
         ),
-        select(
-          cls("text-sm border border-admin-border rounded-sm px-2 py-1 bg-white"),
-          option(value("pt_BR"), "Português"),
-          option(value("en_US"), "English"),
-          controlled(
-            value <-- I18n.lang.signal.map(_.toString),
-            onChange.mapToValue --> { v => I18n.setLang(Language.of(v)) }
-          )
+        LanguageMenu.render,
+        button(
+          typ("button"),
+          cls("flex text-admin-muted hover:text-admin-text transition-colors cursor-pointer"),
+          title        <-- Theme.isDark.signal.map(if _ then dict.themeLight else dict.themeDark),
+          aria.label   <-- Theme.isDark.signal.map(if _ then dict.themeLight else dict.themeDark),
+          child        <-- Theme.isDark.signal.map(dark => MaterialIcon(if dark then "light_mode" else "dark_mode")),
+          onClick --> { _ => Theme.toggle() },
         ),
         div(
           cls("text-sm text-admin-muted"),
@@ -103,7 +103,7 @@ object TopBar {
     }
 
     select(
-      cls("text-sm border border-admin-border rounded-sm px-2 py-1 bg-white"),
+      cls("text-sm border border-admin-border rounded-sm px-2 py-1 bg-admin-card"),
       children <-- options,
       controlled(
         value <-- selectedValue,

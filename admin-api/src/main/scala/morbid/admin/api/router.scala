@@ -3,6 +3,7 @@ package morbid.admin.api
 import ApiError.{api, badInput, forbidden, notFound}
 import guara.router.Router
 import guara.uef
+import morbid.MorbidError
 import morbid.admin.api.codecs.given
 import morbid.domain.raw.*
 import morbid.domain.requests.*
@@ -146,7 +147,7 @@ case class AdminRouter(auth: AdminAuth, gw: MorbidGateway, cfg: AppConfig) exten
       items <- adminApp.map(_.trim).filter(_.nonEmpty) match
                  case Some(code) =>
                    given ApplicationCode = ApplicationCode.of(code)
-                   gw.accounts().api
+                   gw.accounts().api.map(_.filter(_.deleted.isEmpty))
                  case None =>
                    gw.allAccounts().api
     yield items.map(toAccount).toList
@@ -158,7 +159,7 @@ case class AdminRouter(auth: AdminAuth, gw: MorbidGateway, cfg: AppConfig) exten
       (s, app)  = pair
       given RawToken        = s.raw
       given ApplicationCode = app
-      req       = StoreAccountRequest(id = None, tenant = body.tenant, name = body.name, code = body.code, active = body.active, update = false)
+      req       = StoreAccountRequest(id = body.id, tenant = body.tenant, name = body.name, code = body.code, active = body.active, update = false, admin = body.admin)
       acc      <- gw.storeAccount(req).api
     yield toAccount(acc)
   }
@@ -170,7 +171,7 @@ case class AdminRouter(auth: AdminAuth, gw: MorbidGateway, cfg: AppConfig) exten
       given RawToken        = s.raw
       given ApplicationCode = app
       id       <- parseAccountId(acc)
-      existing <- gw.accounts().api.map(_.find(_.id == id)).someOrFail(notFound(s"Account '$acc' not found"))
+      existing <- gw.accounts().api.map(_.find(a => a.id == id && a.deleted.isEmpty)).someOrFail(notFound(s"Account '$acc' not found", Some(MorbidError.AccountNotFound)))
       req       = StoreAccountRequest(id = Some(id), tenant = existing.tenant, name = body.name, code = existing.code, active = body.active, update = true)
       updated  <- gw.storeAccount(req).api
     yield toAccount(updated)
@@ -196,7 +197,7 @@ case class AdminRouter(auth: AdminAuth, gw: MorbidGateway, cfg: AppConfig) exten
       given RawToken        = s.raw
       given ApplicationCode = app
       id       <- parseAccountId(acc)
-      items    <- gw.usersOfAccount(id).api
+      items    <- gw.usersOfAccount(id).api.map(_.filter(_.deleted.isEmpty))
     yield items.map(toUser).toList
   }
 
@@ -220,7 +221,7 @@ case class AdminRouter(auth: AdminAuth, gw: MorbidGateway, cfg: AppConfig) exten
       given ApplicationCode = app
       id       <- parseAccountId(acc)
       code     <- parseUserCode(usr)
-      current  <- gw.usersOfAccount(id).api.map(_.find(_.code == code)).someOrFail(notFound(s"User '$usr' not found"))
+      current  <- gw.usersOfAccount(id).api.map(_.find(u => u.code == code && u.deleted.isEmpty)).someOrFail(notFound(s"User '$usr' not found", Some(MorbidError.UserNotFound)))
       req       = StoreUserRequest(id = Some(current.id), code = Some(current.code), kind = current.kind, email = body.email, password = None, tenant = None, active = body.active, update = true)
       updated  <- gw.storeUserFor(id, req).api
     yield toUser(updated)
@@ -238,33 +239,36 @@ case class AdminRouter(auth: AdminAuth, gw: MorbidGateway, cfg: AppConfig) exten
     yield true
   }
 
-  private val changePasswordRoute = endpoints.changePassword.implement { case (cookies, header, adminApp, body) =>
+  private val changePasswordRoute = endpoints.changePassword.implement { case (acc, cookies, header, adminApp, body) =>
     for
       pair     <- writeSession(header, cookies, adminApp)
       (s, app)  = pair
       given RawToken        = s.raw
       given ApplicationCode = app
-      _        <- gw.passwordChange(ChangePasswordRequest(body.email, body.password)).api
+      id       <- parseAccountId(acc)
+      _        <- gw.passwordChange(id, ChangePasswordRequest(body.email, body.password)).api
     yield true
   }
 
-  private val resetPasswordRoute = endpoints.resetPassword.implement { case (cookies, header, adminApp, body) =>
+  private val resetPasswordRoute = endpoints.resetPassword.implement { case (acc, cookies, header, adminApp, body) =>
     for
       pair     <- writeSession(header, cookies, adminApp)
       (s, app)  = pair
       given RawToken        = s.raw
       given ApplicationCode = app
-      link     <- gw.passwordResetLink(RequestPasswordRequestLink(body.email)).api
+      id       <- parseAccountId(acc)
+      link     <- gw.passwordResetLink(id, RequestPasswordRequestLink(body.email)).api
     yield PasswordResetResponse(link.link)
   }
 
-  private val setPinRoute = endpoints.setPin.implement { case (cookies, header, adminApp, body) =>
+  private val setPinRoute = endpoints.setPin.implement { case (acc, cookies, header, adminApp, body) =>
     for
       pair     <- writeSession(header, cookies, adminApp)
       (s, app)  = pair
       given RawToken        = s.raw
       given ApplicationCode = app
-      _        <- gw.setPin(SetUserPin(body.email, body.pin)).api
+      id       <- parseAccountId(acc)
+      _        <- gw.setPin(id, SetUserPin(body.email, body.pin)).api
     yield true
   }
 
@@ -365,7 +369,7 @@ case class AdminRouter(auth: AdminAuth, gw: MorbidGateway, cfg: AppConfig) exten
   private def parseApplicationId(raw: String): IO[ApiError, ApplicationId] =
     ZIO.fromTry(Try(ApplicationId.of(raw.toLong))).mapError(_ => badInput(s"Invalid application id '$raw'"))
 
-  private def toTenant(t: RawTenantDetails): TenantResponse = TenantResponse(t.id, t.code)
+  private def toTenant(t: RawTenantDetails): TenantResponse = TenantResponse(t.id, t.code, t.name, t.active)
 
   private def toProvider(p: RawIdentityProvider): ProviderResponse =
     ProviderResponse(p.id, p.code, p.name, p.domain, p.kind, p.active, p.created)
@@ -471,7 +475,7 @@ case class AdminRouter(auth: AdminAuth, gw: MorbidGateway, cfg: AppConfig) exten
       given RawToken        = s.raw
       given ApplicationCode = app
       id       <- parseAccountId(acc)
-      items    <- gw.listApiKeys(id).api
+      items    <- gw.listApiKeys(id).api.map(_.filter(_.deleted.isEmpty))
     yield items.map(toApiKey).toList
   }
 

@@ -205,9 +205,9 @@ object LoginView {
     )
   }
 
-  private def errorMessage(err: Throwable, dict: Dictionary): String = err.getMessage match {
-    case msg if msg.contains("403")                                             => dict.accessOnlyRoot
-    case msg if msg.contains("401") || msg.toLowerCase.contains("unauthorized") => dict.loginErrorGeneric
-    case msg                                                                    => msg
+  private def errorMessage(err: Throwable, dict: Dictionary): String = err match {
+    case ApiException(403, _, _)                                                           => dict.accessOnlyRoot
+    case _ if err.getMessage.contains("401") || err.getMessage.contains("User Logged out") => dict.loginErrorGeneric
+    case _                                                                                 => ErrorText.of(err)(using dict)
   }
 }

@@ -39,9 +39,9 @@ trait MorbidGateway {
   def usersOfAccount     (account: AccountId)         (using RawToken, ApplicationCode) : Task[Seq[RawUserEntry]]
   def storeUserFor       (account: AccountId, req: StoreUserRequest)(using RawToken, ApplicationCode) : Task[RawUserEntry]
   def removeUserFrom     (account: AccountId, code: UserCode)(using RawToken, ApplicationCode) : Task[Boolean]
-  def passwordChange     (req: ChangePasswordRequest) (using RawToken, ApplicationCode) : Task[Boolean]
-  def passwordResetLink  (req: RequestPasswordRequestLink)(using RawToken, ApplicationCode) : Task[PasswordResetLink]
-  def setPin             (req: SetUserPin)            (using RawToken, ApplicationCode) : Task[Boolean]
+  def passwordChange     (account: AccountId, req: ChangePasswordRequest) (using RawToken, ApplicationCode) : Task[Boolean]
+  def passwordResetLink  (account: AccountId, req: RequestPasswordRequestLink)(using RawToken, ApplicationCode) : Task[PasswordResetLink]
+  def setPin             (account: AccountId, req: SetUserPin)            (using RawToken, ApplicationCode) : Task[Boolean]
 
   // groups — scoped per-(account, app); the acc comes from the URL and the app is picked on the Groups page
   def groupsOfApp        (app: ApplicationCode, acc: AccountId)(using RawToken) : Task[Seq[RawGroup]]
@@ -186,14 +186,14 @@ case class HttpMorbidGateway(cfg: MorbidCfg, client: MorbidClient) extends Morbi
   override def removeUserFrom(account: AccountId, code: UserCode)(using token: RawToken, app: ApplicationCode): Task[Boolean] =
     client.managerRemoveUser(account, code)(using token, app)
 
-  override def passwordChange(req: ChangePasswordRequest)(using token: RawToken, app: ApplicationCode): Task[Boolean] =
-    client.passwordChange(req)(using token, app)
+  override def passwordChange(account: AccountId, req: ChangePasswordRequest)(using token: RawToken, app: ApplicationCode): Task[Boolean] =
+    post[ChangePasswordRequest, Boolean](Some(token), managerAccountUrl(account, "password/change"), req)
 
-  override def passwordResetLink(req: RequestPasswordRequestLink)(using token: RawToken, app: ApplicationCode): Task[PasswordResetLink] =
-    client.passwordResetLink(req)(using token, app)
+  override def passwordResetLink(account: AccountId, req: RequestPasswordRequestLink)(using token: RawToken, app: ApplicationCode): Task[PasswordResetLink] =
+    post[RequestPasswordRequestLink, PasswordResetLink](Some(token), managerAccountUrl(account, "password/reset"), req)
 
-  override def setPin(req: SetUserPin)(using token: RawToken, app: ApplicationCode): Task[Boolean] =
-    client.setPin(req)(using token, app)
+  override def setPin(account: AccountId, req: SetUserPin)(using token: RawToken, app: ApplicationCode): Task[Boolean] =
+    post[SetUserPin, Boolean](Some(token), managerAccountUrl(account, "user/pin"), req)
 
   override def groupsOfApp(application: ApplicationCode, acc: AccountId)(using token: RawToken): Task[Seq[RawGroup]] =
     get[Seq[RawGroup]](Some(token), systemManagerUrl(s"account/${AccountId.value(acc)}/apps/${ApplicationCode.value(application)}/groups"))

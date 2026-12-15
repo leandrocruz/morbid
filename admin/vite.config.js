@@ -17,6 +17,7 @@ export default defineConfig({
       '/api': {
         target: 'http://localhost:9100',
         changeOrigin: true,
+        rewrite: path => path.replace(/^\/api/, ''), // como o nginx em produção
       }
     }
   },

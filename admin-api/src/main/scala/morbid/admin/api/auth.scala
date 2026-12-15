@@ -87,7 +87,7 @@ case class MorbidAdminAuth(cfg: AppConfig, gw: MorbidGateway) extends AdminAuth 
     for
       value   <- ZIO.fromOption(raw).orElseFail(unauthorized("Missing authentication"))
       rawTk    = RawToken.of(value)
-      token   <- gw.verify(rawTk).mapError(err => unauthorized(s"Invalid token: ${err.getMessage}"))
+      token   <- gw.verify(rawTk).mapError(err => if ApiError.isUnavailable(err) then ApiError.from(err) else unauthorized(s"Invalid token: ${err.getMessage}"))
       session  = AdminSession(rawTk, token)
       _       <- requireRoot(session)
     yield session

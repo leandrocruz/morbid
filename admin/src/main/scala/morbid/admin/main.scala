@@ -12,6 +12,8 @@ import wvlet.airframe.*
 @main
 def main(): Unit = {
 
+  Theme.applyClass()
+
   type UID = Long
 
   val backendUrl = window.location.host match {
@@ -28,7 +30,7 @@ def main(): Unit = {
   newDesign
     .bind [MedullaConfig   ] .toInstance(medullaConfig)
     .bind [Logout]           .to[LocalLogout]
-    .bind [Handler]          .toProvider { (logout: Logout) => LogHandler(AuthAwareHandler[UID](JsonHandler(), logout)) }
+    .bind [Handler]          .toProvider { (logout: Logout) => ApiErrorHandler(LogHandler(AuthAwareHandler[UID](JsonHandler(), logout))) }
     .bind [Fetcher]          .to[BasicFetcher]
     .bind [LoginHelper[UID]] .to[AdminLoginHelper]
     .bind [AppRender  [UID]] .to[AdminAppRender]

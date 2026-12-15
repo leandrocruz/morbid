@@ -3,8 +3,6 @@ package morbid.admin.views
 import com.raquo.laminar.api.L.*
 import medulla.fetch.Fetcher
 import medulla.ui.inputs.{InputVar, given}
-import medulla.ui.modal.Modal
-import medulla.ui.table.DataTable
 import medulla.ui.{Buttons, Input}
 import medulla.utils.Mediator
 import morbid.admin.*
@@ -33,7 +31,7 @@ object TenantsView {
   def render(using dict: Dictionary, fetcher: Fetcher): HtmlElement = {
 
     def actionBtns(mode: Var[ModalMode], it: TenantResponse) = {
-      val admin = Session.isAdmin
+      val admin = Session.isAdminAnywhere
       div(
         cls("flex items-center gap-2"),
         child.maybe <-- admin.map(Option.when(_)(
@@ -46,8 +44,10 @@ object TenantsView {
     }
 
     def columns(mode: Var[ModalMode]) = Seq(
-      DataTable.Column[TenantResponse](dict.columnCode   , it => span(cls("font-mono text-xs"), TenantCode.value(it.code))),
-      DataTable.Column[TenantResponse](dict.columnId     , it => span(TenantId.value(it.id))),
+      DataTable.Column[TenantResponse](dict.columnCode   , it => span(cls("font-mono text-xs"), TenantCode.value(it.code))).sortBy(it => TenantCode.value(it.code)),
+      DataTable.Column[TenantResponse](dict.columnName   , it => span(TenantName.value(it.name))).sortBy(it => TenantName.value(it.name)),
+      DataTable.Column[TenantResponse](dict.columnStatus , it => StatusLabel.render(it.active)).sortBy(it => StatusLabel.text(it.active)),
+      DataTable.Column[TenantResponse](dict.columnId     , it => span(TenantId.value(it.id))).sortBy(it => TenantId.value(it.id).toString),
       DataTable.Column[TenantResponse](dict.columnActions, it => actionBtns(mode, it)),
     )
 
@@ -80,7 +80,7 @@ object TenantsView {
 
     val status = data.signal.map {
       case None               => (false, Some(div(dict.loading)))
-      case Some(Failure(err)) => (false, Some(div(s"Load Error: ${err.getMessage}")))
+      case Some(Failure(err)) => (false, Some(div(s"${dict.loadError}: ${ErrorText.of(err)}")))
       case _                  => (true , None)
     }
 
@@ -92,11 +92,11 @@ object TenantsView {
     }
 
     def renderTable(loaded: Boolean) = Option.when(loaded) {
-      div(cls("admin-card"), tbl.render(rows))
+      StatusTable.render(rows)(_.active)(tbl.render)
     }
 
     val headerAction = div(
-      child.maybe <-- Session.isAdmin.map(Option.when(_)(
+      child.maybe <-- Session.isAdminAnywhere.map(Option.when(_)(
         Buttons.primary.amend(dict.tenantsNew, onClick.mapTo(CreateMode) --> mode)
       ))
     )
@@ -106,7 +106,7 @@ object TenantsView {
       PageHeader.render(dict.tenantsTitle, dict.tenantsSubtitle, headerAction),
       child.maybe <-- status.map(_._2),
       child.maybe <-- status.map(_._1).map(renderTable),
-      child.maybe <-- Modal(opened, modalContent),
+      child.maybe <-- SidePanel(opened, modalContent),
     )
   }
 
@@ -142,10 +142,10 @@ object TenantsView {
         div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnCode), Input.basic(code)),
         div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnName), Input.basic(name)),
       ),
-      child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), err.getMessage)),
+      child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), ErrorText.of(err))),
       div(
         cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
-        Buttons.secondary.amend(dict.cancel, disabled <-- med.disabled, onClick.mapTo(Closed) --> mode),
+        SidePanel.cancel.amend(dict.cancel, disabled <-- med.working, onClick.mapTo(Closed) --> mode),
         Buttons.primary.amend(dict.save, disabled <-- med.disabled, onClick.mapToUnit --> med.trigger),
       )
     )
@@ -158,8 +158,8 @@ object TenantsView {
   )(using dict: Dictionary, fetcher: Fetcher): HtmlElement = {
 
     val code   = InputVar.of[TenantCode](item.code)
-    val name   = InputVar.of[TenantName](TenantName.of(TenantCode.value(item.code)))
-    val active = InputVar.of[Boolean](true)
+    val name   = InputVar.of[TenantName](item.name)
+    val active = InputVar.of[Boolean](item.active)
 
     val req = InputVar.combine(Failure(Exception("")))(code.must, name.must, active.must) { (theCode, theName, isActive) =>
       (TenantCode.value(theCode).isBlank, TenantName.value(theName).isBlank) match
@@ -184,12 +184,12 @@ object TenantsView {
         cls("flex flex-col gap-4 p-6 flex-1"),
         div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnCode), Input.basic(code)),
         div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnName), Input.basic(name)),
-        div(cls("flex items-center gap-3"), Input.checkbox(active), label(cls("text-sm text-admin-text"), dict.active)),
+        Switch.labeled(active, dict.active),
       ),
-      child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), err.getMessage)),
+      child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), ErrorText.of(err))),
       div(
         cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
-        Buttons.secondary.amend(dict.cancel, disabled <-- med.disabled, onClick.mapTo(Closed) --> mode),
+        SidePanel.cancel.amend(dict.cancel, disabled <-- med.working, onClick.mapTo(Closed) --> mode),
         Buttons.primary.amend(dict.save, disabled <-- med.disabled, onClick.mapToUnit --> med.trigger),
       )
     )
@@ -204,14 +204,16 @@ object TenantsView {
     val trigger = EventBus[Unit]()
     val result  = trigger.events.flatMapSwitch { _ => fetcher.execute(Endpoints.deleteTenant(item.id)) }
     val busy    = Var(false)
+    val error   = Var(Option.empty[Throwable])
 
     div(
       trigger.events.mapTo(true) --> busy,
+      trigger.events.mapTo(None) --> error,
       result --> { r =>
         busy.set(false)
         r match
-          case Success(_) => events.emit(Deleted(item.id)); mode.set(Closed)
-          case Failure(_) => ()
+          case Success(_)   => events.emit(Deleted(item.id)); mode.set(Closed)
+          case Failure(err) => error.set(Some(err))
       },
       cls("flex flex-col h-full"),
       div(
@@ -226,10 +228,11 @@ object TenantsView {
           MaterialIcon("warning", "text-admin-error-fg text-2xl"),
           p(cls("text-sm text-admin-text"), dict.deleteMessage(TenantCode.value(item.code)))
         ),
+        child.maybe <-- error.signal.map(_.map(ErrorText.render)),
       ),
       div(
         cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
-        Buttons.secondary.amend(dict.cancel, disabled <-- busy.signal, onClick.mapTo(Closed) --> mode),
+        SidePanel.cancel.amend(dict.cancel, disabled <-- busy.signal, onClick.mapTo(Closed) --> mode),
         Buttons.primary.amend(cls("!bg-admin-error-fg hover:!bg-red-700"), dict.confirm, disabled <-- busy.signal, onClick.mapToUnit --> trigger),
       )
     )

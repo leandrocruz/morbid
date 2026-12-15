@@ -4,16 +4,18 @@
 
 @theme {
   --color-admin-bg:         #F2F3F0;
-  --color-admin-sidebar:    #E7E8E5;
+  --color-admin-sidebar:    #FBFBFA;
   --color-admin-accent:     #FF8400;
+  --color-admin-on-accent:  #111111;
+  --color-admin-switch:     #004D1A;
   --color-admin-card:       #FFFFFF;
   --color-admin-text:       #111111;
   --color-admin-muted:      #666666;
   --color-admin-border:     #CBCCC9;
   --color-admin-hover:      #CBCCC9;
-  --color-admin-success-bg: #DFE6E1;
-  --color-admin-success-fg: #004D1A;
-  --color-admin-error-bg:   #E5DCDA;
+  --color-admin-success-bg: #DDF5E4;
+  --color-admin-success-fg: #17693A;
+  --color-admin-error-bg:   #FCE4E1;
   --color-admin-error-fg:   #8C1C00;
   --color-admin-warning-bg: #E9E3D8;
   --color-admin-warning-fg: #804200;
@@ -23,9 +25,43 @@
 
 @layer base {
     :root {
-        --bg-color-main    : #F2F3F0;
-        --border-color-main: #CBCCC9;
+        --bg-color-main    : var(--color-admin-bg);
+        --border-color-main: var(--color-admin-border);
     }
+}
+
+/* Modo escuro: as telas usam as mesmas classes, só os valores das cores mudam */
+html.dark {
+    color-scheme: dark;
+
+    --color-admin-bg:         #141517;
+    --color-admin-sidebar:    #1A1B1E;
+    --color-admin-card:       #1F2124;
+    --color-admin-text:       #ECEDEA;
+    --color-admin-muted:      #A3A5A1;
+    --color-admin-border:     #383B3F;
+    --color-admin-hover:      #3A3D42;
+    --color-admin-switch:     #2E9E5B;
+    --color-admin-success-bg: #173624;
+    --color-admin-success-fg: #8FDDAE;
+    --color-admin-error-bg:   #42201A;
+    --color-admin-error-fg:   #F59A86;
+    --color-admin-warning-bg: #3D2E17;
+    --color-admin-warning-fg: #F2B56B;
+
+    /* Cores do Tailwind usadas direto nas telas */
+    --color-gray-50:    #292C30;
+    --color-gray-200:   #383B3F;
+    --color-gray-300:   #4A4D52;
+    --color-gray-400:   #8B8E93;
+    --color-red-50:     #35201C;
+    --color-red-700:    #E07F69;
+    --color-green-50:   #1A2E22;
+    --color-green-300:  #1E4D31;
+    --color-green-800:  #8FDDAE;
+    --color-yellow-50:  #332A17;
+    --color-yellow-200: #4A3E1A;
+    --color-amber-600:  #F2B56B;
 }
 
 /* Medulla Grid Layout */
@@ -34,15 +70,15 @@ div.medulla.simple.grid-layout {
 }
 
 div.medulla.simple.grid-layout .logo {
-    @apply hidden md:grid place-items-center bg-admin-sidebar border-r border-admin-border;
+    @apply hidden md:block bg-admin-sidebar border-r border-b border-admin-border;
 }
 
 div.medulla.simple.grid-layout .top {
-    @apply sticky top-0 flex py-3 px-6 gap-x-4 justify-between items-center h-full border-b border-admin-border bg-white z-10;
+    @apply sticky top-0 flex py-3 px-6 gap-x-4 justify-between items-center h-full border-b border-admin-border bg-admin-card z-10;
 }
 
 div.medulla.simple.grid-layout .left {
-    @apply hidden md:block py-4 px-3 bg-admin-sidebar text-admin-text overflow-y-auto border-r border-admin-border;
+    @apply hidden md:block py-6 px-3 bg-admin-sidebar text-admin-text overflow-y-auto border-r border-admin-border;
 }
 
 div.medulla.simple.grid-layout .main {
@@ -55,7 +91,7 @@ button.medulla {
 }
 
 button.medulla.primary {
-    @apply bg-admin-accent text-admin-text hover:bg-orange-500;
+    @apply bg-admin-accent text-admin-on-accent hover:bg-orange-500;
 }
 
 button.medulla.secondary {
@@ -69,40 +105,80 @@ textarea.medulla {
     @apply px-3 py-2 w-full focus:outline-hidden rounded-sm border border-admin-border font-sans text-sm;
 }
 
+/* Seta das listas: a do navegador fica colada na borda, então ela é desenhada aqui */
+select,
+select.medulla {
+    @apply appearance-none pr-9 cursor-pointer bg-no-repeat;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23888888' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+    background-position: right 0.75rem center;
+    background-size: 1rem;
+}
+
+/* X dos filtros: o tamanho padrão do ícone (24px) vem do Material Symbols */
+.material-symbols-outlined.filter-clear {
+    font-size: 14px;
+}
+
+/* Seta de voltar, acima do título */
+.material-symbols-outlined.breadcrumb-back {
+    font-size: 18px;
+}
+
+/* Seta do menu de idioma, do tamanho das outras listas */
+.material-symbols-outlined.language-arrow {
+    font-size: 18px;
+}
+
+/* Switch (checkbox desenhado como interruptor) */
+input.switch {
+    @apply appearance-none relative shrink-0 w-10 h-6 rounded-full bg-admin-hover cursor-pointer transition-colors
+           focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-admin-accent
+           disabled:opacity-50 disabled:cursor-not-allowed;
+}
+
+input.switch::before {
+    content: "";
+    @apply absolute top-0.5 left-0.5 w-5 h-5 rounded-full shadow-sm transition-transform;
+    background-color: #FFFFFF; /* branco nos dois modos */
+}
+
+input.switch:checked {
+    @apply bg-admin-switch;
+}
+
+input.switch:checked::before {
+    @apply translate-x-4;
+}
+
 /* Sidebar Navigation */
-div.sidebar-section {
-    @apply mb-1;
-}
-
 div.sidebar-section .section-header {
-    @apply flex items-center justify-between px-3 py-2.5 text-xs font-semibold text-admin-muted uppercase tracking-wider cursor-pointer rounded-sm hover:bg-admin-hover/50 transition-colors select-none;
-}
-
-div.sidebar-section .section-header .chevron {
-    @apply w-4 h-4 transition-transform duration-200;
-}
-
-div.sidebar-section .section-header .chevron.open {
-    @apply rotate-90;
+    @apply px-3 mb-2 text-[11px] font-semibold text-admin-muted uppercase tracking-widest select-none;
 }
 
 div.sidebar-section .section-links {
-    @apply flex flex-col gap-0.5 mt-0.5;
+    @apply flex flex-col gap-1;
 }
 
-div.sidebar-section .section-links a,
-div.sidebar-section .section-links .nav-link {
-    @apply flex items-center gap-3 px-3 py-2.5 text-sm text-admin-text rounded-sm cursor-pointer hover:bg-admin-hover/50 transition-colors;
+a.nav-link {
+    @apply relative flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm text-admin-muted hover:bg-admin-hover/40 hover:text-admin-text transition-colors;
 }
 
-div.sidebar-section .section-links a.active,
-div.sidebar-section .section-links .nav-link.active {
-    @apply bg-admin-hover font-medium;
+a.nav-link .material-symbols-outlined {
+    font-size: 20px;
 }
 
-/* Material Icons in nav */
-.nav-link .material-symbols-outlined {
-    @apply text-lg;
+/* Tela atual: fundo laranja bem claro, ícone laranja e uma barra na borda */
+a.nav-link.active {
+    @apply bg-admin-accent/12 text-admin-text font-medium;
+}
+
+a.nav-link.active .material-symbols-outlined {
+    @apply text-admin-accent;
+}
+
+a.nav-link.active::before {
+    content: "";
+    @apply absolute -left-3 top-2 bottom-2 w-1 rounded-r-full bg-admin-accent;
 }
 
 /* Admin Cards */
@@ -112,6 +188,28 @@ div.admin-card {
 
 div.admin-card h3 {
     @apply font-mono font-semibold text-lg text-admin-text mb-4;
+}
+
+/* Rodapé das tabelas */
+div.pager {
+    @apply flex flex-wrap items-center gap-x-6 gap-y-3 pt-4 text-sm text-admin-muted;
+}
+
+div.pager button.page {
+    @apply flex items-center justify-center min-w-8 h-8 px-2 rounded-md tabular-nums cursor-pointer transition-colors hover:bg-admin-hover/40 hover:text-admin-text disabled:opacity-30 disabled:pointer-events-none;
+}
+
+div.pager button.page.active {
+    @apply bg-admin-accent/12 text-admin-text font-medium;
+}
+
+div.pager button.page .material-symbols-outlined {
+    font-size: 20px;
+}
+
+/* O mesmo `hidden` do Tailwind, que perde para o `flex` acima */
+div.pager.hidden {
+    display: none;
 }
 
 /* Page Header */
@@ -128,20 +226,50 @@ div.page-header .info p {
 }
 
 /* Data Table */
+/* Colunas com largura fixa: no modo automático ela segue o conteúdo, e as colunas mexem ao filtrar ou trocar de aba */
 table.medulla {
-    @apply w-full text-sm;
+    @apply w-full table-fixed text-sm;
+}
+
+/* Contas tem 10 colunas. Em tela estreita, a tabela rola para o lado em vez de espremer */
+table.medulla:has(th:nth-child(10)) {
+    min-width: 61rem;
 }
 
 table.medulla thead th {
-    @apply text-left py-3 px-4 text-xs font-mono font-semibold text-admin-muted uppercase tracking-wider border-b border-admin-border;
+    @apply text-left py-3 px-3 text-xs font-mono font-semibold text-admin-muted uppercase tracking-wider border-b border-admin-border;
+}
+
+/* Título que ordena. A seta fica fora do fluxo, então não muda a largura nem desloca o texto */
+table.medulla thead th button.sort {
+    @apply relative text-left uppercase tracking-wider cursor-pointer hover:text-admin-text;
+}
+
+table.medulla thead th button.sort .material-symbols-outlined {
+    @apply absolute left-full bottom-0 opacity-0 transition-opacity;
+    font-size: 14px;
+    line-height: 16px;
+}
+
+table.medulla thead th button.sort:hover .material-symbols-outlined {
+    @apply opacity-50;
+}
+
+table.medulla thead th button.sort.active {
+    @apply text-admin-text;
+}
+
+table.medulla thead th button.sort.active .material-symbols-outlined {
+    @apply opacity-100;
 }
 
 table.medulla tbody td {
-    @apply py-3 px-4 border-b border-admin-border;
+    @apply py-3 px-3 border-b border-admin-border;
+    overflow-wrap: anywhere; /* um email longo quebra a linha em vez de invadir a coluna ao lado */
 }
 
 table.medulla tbody tr {
-    @apply transition-colors duration-1000;
+    @apply transition-[background-color] duration-1000; /* só o fundo: com a cor do texto, trocar de modo demorava 1 s */
 }
 
 table.medulla tbody tr.highlight {
@@ -176,7 +304,7 @@ span.label.inactive {
 
 /* Login Card */
 div.login-card {
-    @apply bg-white p-8 rounded-none border border-admin-border shadow-xs w-full max-w-md;
+    @apply bg-admin-card p-8 rounded-none border border-admin-border shadow-xs w-full max-w-md;
 }
 
 /* Mobile Sidebar Drawer */
@@ -198,8 +326,24 @@ button.hamburger {
 }
 
 /* Logo in Sidebar */
-div.admin-logo {
-    @apply font-mono font-bold text-lg text-admin-text px-3 py-2;
+a.admin-logo {
+    @apply flex items-center gap-3 w-full h-full px-5 text-admin-text;
+}
+
+a.admin-logo .mark {
+    @apply flex items-center justify-center w-9 h-9 rounded-xl text-white shadow-sm bg-linear-to-br from-[#FFA03D] to-[#E86A00];
+}
+
+a.admin-logo .mark .material-symbols-outlined {
+    font-size: 22px;
+}
+
+a.admin-logo .name {
+    @apply text-lg font-bold tracking-tight;
+}
+
+a.admin-logo .tag {
+    @apply mt-1 text-[10px] font-medium uppercase tracking-[0.2em] text-admin-muted;
 }
 
 /* Scrollbar Hide Utility */

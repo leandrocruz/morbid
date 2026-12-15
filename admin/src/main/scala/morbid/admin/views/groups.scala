@@ -3,8 +3,6 @@ package morbid.admin.views
 import com.raquo.laminar.api.L.*
 import medulla.fetch.Fetcher
 import medulla.ui.inputs.{InputVar, given}
-import medulla.ui.modal.Modal
-import medulla.ui.table.DataTable
 import medulla.ui.{Buttons, Input}
 import medulla.utils.Mediator
 import morbid.admin.*
@@ -38,9 +36,9 @@ object GroupsView {
     val apps     = Var(Option.empty[Try[Seq[ApplicationResponse]]])
 
     def columns(mode: Var[ModalMode], canWrite: Signal[Boolean]) = Seq(
-      DataTable.Column[GroupResponse](dict.columnName   , it => span(GroupName.value(it.name))),
-      DataTable.Column[GroupResponse](dict.columnCode   , it => span(cls("font-mono text-xs"), GroupCode.value(it.code))),
-      DataTable.Column[GroupResponse](dict.columnRoles  , it => Pills.of(it.roles.map(r => RoleCode.value(r)))),
+      DataTable.Column[GroupResponse](dict.columnName   , it => span(GroupName.value(it.name))).sortBy(it => GroupName.value(it.name)),
+      DataTable.Column[GroupResponse](dict.columnCode   , it => span(cls("font-mono text-xs"), GroupCode.value(it.code))).sortBy(it => GroupCode.value(it.code)),
+      DataTable.Column[GroupResponse](dict.columnRoles  , it => Pills.of(it.roles.map(r => RoleCode.value(r)))).sortBy(it => it.roles.map(RoleCode.value).mkString(" ")),
       DataTable.Column[GroupResponse](dict.usersTitle   , it =>
         span(
           child.maybe <-- pickedApp.signal.map(_.map { app =>
@@ -99,7 +97,7 @@ object GroupsView {
     val status = pickedApp.signal.combineWith(data.signal).map {
       case (None,    _)                       => (false, Some(div(cls("text-sm text-admin-muted"), dict.groupsNoApps)))
       case (_,       None)                    => (false, Some(div(dict.loading)))
-      case (_,       Some(Failure(err)))      => (false, Some(div(s"Load Error: ${err.getMessage}")))
+      case (_,       Some(Failure(err)))      => (false, Some(div(s"${dict.loadError}: ${ErrorText.of(err)}")))
       case (_,       Some(Success(_)))        => (true , None)
     }
 
@@ -137,7 +135,7 @@ object GroupsView {
         case None       => Placeholder
       }
       select(
-        cls("text-sm border border-admin-border rounded-sm px-2 py-1 bg-white"),
+        cls("text-sm border border-admin-border rounded-sm px-2 py-1 bg-admin-card"),
         option(value(Placeholder), dict.selectApp),
         items.sortBy(a => ApplicationName.value(a.name)).map { a =>
           option(value(ApplicationCode.value(a.code)), ApplicationName.value(a.name))
@@ -172,7 +170,7 @@ object GroupsView {
       )),
       child.maybe <-- status.map(_._2),
       child.maybe <-- status.map(_._1).map(renderTable),
-      child.maybe <-- Modal(opened, modalContent),
+      child.maybe <-- SidePanel(opened, modalContent),
     )
   }
 
@@ -209,10 +207,10 @@ object GroupsView {
         div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnName), Input.basic(name)),
         div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnCode + " (opcional)"), Input.basic(code)),
       ),
-      child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), err.getMessage)),
+      child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), ErrorText.of(err))),
       div(
         cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
-        Buttons.secondary.amend(dict.cancel, disabled <-- med.disabled, onClick.mapTo(Closed) --> mode),
+        SidePanel.cancel.amend(dict.cancel, disabled <-- med.working, onClick.mapTo(Closed) --> mode),
         Buttons.primary.amend(dict.save, disabled <-- med.disabled, onClick.mapToUnit --> med.trigger),
       )
     )
@@ -228,14 +226,16 @@ object GroupsView {
     val trigger = EventBus[Unit]()
     val result  = trigger.events.flatMapSwitch { _ => fetcher.execute(Endpoints.deleteGroup(app, group.code)) }
     val busy    = Var(false)
+    val error   = Var(Option.empty[Throwable])
 
     div(
       trigger.events.mapTo(true) --> busy,
+      trigger.events.mapTo(None) --> error,
       result --> { r =>
         busy.set(false)
         r match
-          case Success(_) => events.emit(Deleted(group.code)); mode.set(Closed)
-          case Failure(_) => ()
+          case Success(_)   => events.emit(Deleted(group.code)); mode.set(Closed)
+          case Failure(err) => error.set(Some(err))
       },
       cls("flex flex-col h-full"),
       div(
@@ -250,10 +250,11 @@ object GroupsView {
           MaterialIcon("warning", "text-admin-error-fg text-2xl"),
           p(cls("text-sm text-admin-text"), dict.deleteMessage(GroupName.value(group.name)))
         ),
+        child.maybe <-- error.signal.map(_.map(ErrorText.render)),
       ),
       div(
         cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
-        Buttons.secondary.amend(dict.cancel, disabled <-- busy.signal, onClick.mapTo(Closed) --> mode),
+        SidePanel.cancel.amend(dict.cancel, disabled <-- busy.signal, onClick.mapTo(Closed) --> mode),
         Buttons.primary.amend(cls("!bg-admin-error-fg hover:!bg-red-700"), dict.confirm, disabled <-- busy.signal, onClick.mapToUnit --> trigger),
       )
     )
@@ -265,17 +266,17 @@ object GroupUsersView {
   def render(acc: AccountId, app: ApplicationCode, grp: GroupCode)(using dict: Dictionary, fetcher: Fetcher): HtmlElement = {
 
     val columns = Seq(
-      DataTable.Column[UserResponse](dict.columnEmail , u => span(Email.value(u.email))),
-      DataTable.Column[UserResponse](dict.columnCode  , u => span(cls("font-mono text-xs"), UserCode.value(u.code))),
-      DataTable.Column[UserResponse](dict.columnKind  , u => span(u.kind.map(_.toString).getOrElse("-"))),
-      DataTable.Column[UserResponse](dict.columnStatus, u => StatusLabel.render(u.active)),
+      DataTable.Column[UserResponse](dict.columnEmail , u => span(Email.value(u.email))).sortBy(u => Email.value(u.email)),
+      DataTable.Column[UserResponse](dict.columnCode  , u => span(cls("font-mono text-xs"), UserCode.value(u.code))).sortBy(u => UserCode.value(u.code)),
+      DataTable.Column[UserResponse](dict.columnKind  , u => span(u.kind.map(_.toString).getOrElse("-"))).sortBy(u => u.kind.map(_.toString).getOrElse("-")),
+      DataTable.Column[UserResponse](dict.columnStatus, u => StatusLabel.render(u.active)).sortBy(it => StatusLabel.text(it.active)),
     )
 
     val data = Var(Option.empty[Try[Seq[UserResponse]]])
 
     val content = data.signal.map {
       case None                  => div(dict.loading)
-      case Some(Failure(err))    => div(s"Load Error: ${err.getMessage}")
+      case Some(Failure(err))    => div(s"${dict.loadError}: ${ErrorText.of(err)}")
       case Some(Success(items))  => DataTable.simple(columns, _.id).render(Signal.fromValue(items.sortBy(u => Email.value(u.email))))
     }
 
@@ -294,16 +295,16 @@ object RolesListView {
   def render(app: ApplicationCode)(using dict: Dictionary, fetcher: Fetcher): HtmlElement = {
 
     val columns = Seq(
-      DataTable.Column[RoleResponse](dict.columnName, r => span(RoleName.value(r.name))),
-      DataTable.Column[RoleResponse](dict.columnCode, r => span(cls("font-mono text-xs"), RoleCode.value(r.code))),
-      DataTable.Column[RoleResponse](dict.columnId  , r => span(RoleId.value(r.id))),
+      DataTable.Column[RoleResponse](dict.columnName, r => span(RoleName.value(r.name))).sortBy(r => RoleName.value(r.name)),
+      DataTable.Column[RoleResponse](dict.columnCode, r => span(cls("font-mono text-xs"), RoleCode.value(r.code))).sortBy(r => RoleCode.value(r.code)),
+      DataTable.Column[RoleResponse](dict.columnId  , r => span(RoleId.value(r.id))).sortBy(r => RoleId.value(r.id).toString),
     )
 
     val data = Var(Option.empty[Try[Seq[RoleResponse]]])
 
     val content = data.signal.map {
       case None                  => div(dict.loading)
-      case Some(Failure(err))    => div(s"Load Error: ${err.getMessage}")
+      case Some(Failure(err))    => div(s"${dict.loadError}: ${ErrorText.of(err)}")
       case Some(Success(result)) => DataTable.simple(columns, _.id).render(Signal.fromValue(result.sortBy(r => RoleName.value(r.name))))
     }
 

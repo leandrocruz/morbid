@@ -147,7 +147,7 @@ object endpoints {
   )
 
   val changePassword = uefErrors(
-    Endpoint(Method.POST / "users" / "password" / "change")
+    Endpoint(Method.POST / "accounts" / accParam / "password" / "change")
       .header(cookieHeader)
       .header(authHeader)
       .header(adminAppHeader)
@@ -156,7 +156,7 @@ object endpoints {
   )
 
   val resetPassword = uefErrors(
-    Endpoint(Method.POST / "users" / "password" / "reset")
+    Endpoint(Method.POST / "accounts" / accParam / "password" / "reset")
       .header(cookieHeader)
       .header(authHeader)
       .header(adminAppHeader)
@@ -165,7 +165,7 @@ object endpoints {
   )
 
   val setPin = uefErrors(
-    Endpoint(Method.POST / "users" / "pin")
+    Endpoint(Method.POST / "accounts" / accParam / "pin")
       .header(cookieHeader)
       .header(authHeader)
       .header(adminAppHeader)

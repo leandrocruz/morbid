@@ -20,39 +20,36 @@ object Sidebar {
       ),
     )
 
-    val openSections = sections.map(s => s.label -> Var(true)).toMap
-
-    div(
-      cls("flex flex-col gap-1 mt-2"),
-      sections.map { section =>
-        val isOpen = openSections(section.label)
-        renderSection(section, isOpen)
-      }
+    navTag(
+      cls("flex flex-col gap-6"),
+      sections.map(renderSection)
     )
   }
 
-  private def renderSection(section: SidebarSection, isOpen: Var[Boolean]): HtmlElement = {
+  /** Marca no canto da tela. Leva para a página inicial. */
+  def logo: HtmlElement = {
+    a(
+      cls("admin-logo"),
+      AdminRouter.instance.linkTo(DashboardPage),
+      span(cls("mark"), MaterialIcon("shield_person")),
+      span(
+        cls("flex flex-col leading-none"),
+        span(cls("name"), "Morbid"),
+        span(cls("tag"), "Admin"),
+      )
+    )
+  }
+
+  private def renderSection(section: SidebarSection): HtmlElement = {
     div(
       cls("sidebar-section"),
-      div(
-        cls("section-header"),
-        onClick --> { _ => isOpen.update(!_) },
-        span(section.label),
-        svg.svg(
-          svg.cls <-- isOpen.signal.map(o => "chevron" + (if o then " open" else "")),
-          svg.viewBox("0 0 24 24"),
-          svg.fill("none"),
-          svg.stroke("currentColor"),
-          svg.strokeWidth("2"),
-          svg.path(svg.d("M9 5l7 7-7 7"))
-        )
-      ),
+      div(cls("section-header"), section.label),
       div(
         cls("section-links"),
-        display <-- isOpen.signal.map(if _ then "" else "none"),
         section.links.map { (label, icon, page) =>
-          div(
-            cls <-- AdminRouter.instance.page.map(cp => "nav-link" + (if cp == page then " active" else "")),
+          a(
+            cls("nav-link"),
+            cls("active") <-- AdminRouter.instance.page.map(Breadcrumb.isWithin(_, page)),
             AdminRouter.instance.linkTo(page),
             MaterialIcon(icon),
             span(label)

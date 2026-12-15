@@ -43,6 +43,7 @@ object utils {
   import guara.errors.GuaraError
   import zio.json.*
   import zio.http.{Body, Response, Header, Headers}
+  import zio.http.Status
   import zio.http.Status.InternalServerError
   import zio.http.Request
 
@@ -75,6 +76,9 @@ object utils {
   extension [T](task: Task[T]) {
     def refineError(message: String): Task[T] = task.mapError(Exception(message, _))
   }
+
+  extension [T](task: Task[Option[T]])
+    def orNotFound(code: Int, message: String): Task[T] = task.someOrFail(GuaraError.of(code, Status.NotFound, message))
 
   extension [T](op: Option[T])
     def orFail(message: String): Task[T] = ZIO.fromOption(op).mapError(_ => Exception(message))
@@ -187,6 +191,7 @@ object commands {
   case class FindUserByEmail(email: Email) extends Command[Option[RawUser]]
   // Inclui deletados e inativos, de todas as contas
   case class FindUserEntriesByEmail(email: Email) extends Command[Seq[RawUserEntry]]
+  case class FindUserEntryById(id: UserId) extends Command[Option[RawUserEntry]]
   case class ReactivateUser(id: UserId, code: UserCode) extends Command[Unit]
   case class GetUserPin(user: UserId) extends Command[Option[Sha256Hash]]
   case class DefineUserPin(user: UserId, pin: Sha256Hash) extends Command[Unit]
@@ -226,6 +231,13 @@ object commands {
     app: ApplicationId,
   ) extends Command[Unit]
 
+  /** Desfaz a remoção do vínculo e dos grupos informados. Devolve 0 se a conta nunca foi ligada à aplicação. */
+  case class RestoreAccountInApp(
+    acc    : AccountId,
+    app    : ApplicationId,
+    groups : Seq[GroupCode]
+  ) extends Command[Long]
+
   case class LinkGroupToRoles(
     group : GroupId,
     roles : Seq[RoleId]
@@ -245,6 +257,9 @@ object commands {
   case class FindAccountByCode      (code: AccountCode)          extends Command[Option[RawAccount]]
   case class FindAccountById        (id: AccountId)              extends Command[Option[RawAccount]]
   case class FindAccountByIdentifier(identifier: AccountIdentifier) extends Command[Option[RawAccount]]
+
+  /** Contas que já ocupam o id, o code ou o identificador, inclusive as excluídas e inativas (as buscas acima não as veem). */
+  case class FindAccountConflicts(id: Option[AccountId], code: AccountCode, identifier: Option[AccountIdentifier]) extends Command[Seq[RawAccount]]
 
   case class FindProviderByAccount(account: AccountId)                      extends Command[Option[RawIdentityProvider]]
   case class FindProviderByDomain(domain: Domain, code: Option[TenantCode]) extends Command[Option[RawIdentityProvider]]

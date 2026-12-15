@@ -3,8 +3,6 @@ package morbid.admin.views
 import com.raquo.laminar.api.L.*
 import medulla.fetch.Fetcher
 import medulla.ui.inputs.{InputType, InputVar, given}
-import medulla.ui.modal.Modal
-import medulla.ui.table.DataTable
 import medulla.ui.{Buttons, Input}
 import medulla.utils.Mediator
 import morbid.admin.*
@@ -13,7 +11,6 @@ import morbid.admin.codec.given
 import morbid.admin.converters.given
 import morbid.domain.UserKind
 import morbid.types.*
-import org.scalajs.dom.window
 
 import scala.concurrent.ExecutionContext.Implicits.global
 import scala.scalajs.js
@@ -34,30 +31,22 @@ object UsersView {
   private case class  PasswordMode(user: UserResponse)            extends ModalMode
   private case class  ResetMode   (user: UserResponse)            extends ModalMode
   private case class  PinMode     (user: UserResponse)            extends ModalMode
-
-  private enum StatusFilter:
-    case All, Active, Inactive
+  private case class  DoneMode    (title: String, message: String, user: UserResponse) extends ModalMode
 
   private enum KindFilter:
     case All, Regular, Service
 
   private case class Filters(
     email  : String                 = "",
-    status : StatusFilter           = StatusFilter.All,
     kind   : KindFilter             = KindFilter.All,
   ) {
-    def isEmpty: Boolean = email.isEmpty && status == StatusFilter.All && kind == KindFilter.All
+    def isEmpty: Boolean = email.isEmpty && kind == KindFilter.All
   }
 
   private def applyFilters(items: Seq[UserResponse], f: Filters): Seq[UserResponse] = {
-    val q = f.email.trim.toLowerCase
+    val q = TextSearch.normalize(f.email)
     items
-      .filter(u => q.isEmpty || Email.value(u.email).toLowerCase.contains(q))
-      .filter(u => f.status match
-        case StatusFilter.All      => true
-        case StatusFilter.Active   => u.active
-        case StatusFilter.Inactive => !u.active
-      )
+      .filter(u => q.isEmpty || TextSearch.normalize(Email.value(u.email)).contains(q))
       .filter(u => f.kind match
         case KindFilter.All     => true
         case KindFilter.Regular => u.kind.forall(_ == UserKind.RE)
@@ -68,9 +57,9 @@ object UsersView {
   def renderForAccount(acc: AccountId)(using dict: Dictionary, fetcher: Fetcher): HtmlElement = {
 
     def columns(mode: Var[ModalMode]) = Seq(
-      DataTable.Column[UserResponse](dict.columnEmail  , u => span(Email.value(u.email))),
-      DataTable.Column[UserResponse](dict.columnCode   , u => span(cls("font-mono text-xs"), UserCode.value(u.code))),
-      DataTable.Column[UserResponse](dict.columnStatus , u => StatusLabel.render(u.active)),
+      DataTable.Column[UserResponse](dict.columnEmail  , u => span(Email.value(u.email))).sortBy(u => Email.value(u.email)),
+      DataTable.Column[UserResponse](dict.columnCode   , u => span(cls("font-mono text-xs"), UserCode.value(u.code))).sortBy(u => UserCode.value(u.code)),
+      DataTable.Column[UserResponse](dict.columnStatus , u => StatusLabel.render(u.active)).sortBy(it => StatusLabel.text(it.active)),
       DataTable.Column[UserResponse](dict.columnActions, u =>
         div(
           cls("flex items-center gap-2"),
@@ -111,7 +100,7 @@ object UsersView {
     val mode    = Var(Closed.asInstanceOf[ModalMode])
     val filters = Var(Filters())
     val events  = EventBus[CrudEvent]()
-    val changes = events.events.scanLeft(Seq.empty[CrudEvent])(_ :+ _)
+    val changes = AppScoped.changes(events.events)
     val tbl     = DataTable.simple(columns(mode), _.id)
     val all     = changes.combineWith(data).map {
       case (chs, Some(Success(items))) => applyChanges(tbl)(chs, items).sortBy(u => Email.value(u.email))
@@ -126,7 +115,7 @@ object UsersView {
 
     val status = data.signal.map {
       case None               => (false, Some(div(dict.loading)))
-      case Some(Failure(err)) => (false, Some(div(s"Load Error: ${err.getMessage}")))
+      case Some(Failure(err)) => (false, Some(div(s"${dict.loadError}: ${ErrorText.of(err)}")))
       case _                  => (true , None)
     }
 
@@ -135,36 +124,17 @@ object UsersView {
       case CreateMode         => renderCreateModal(acc, mode, events)
       case EditMode(u)        => renderEditModal(acc, u, mode, events)
       case DeleteMode(u)      => renderDeleteModal(acc, u, mode, events)
-      case PasswordMode(u)    => renderPasswordModal(u, mode)
-      case ResetMode(u)       => renderResetModal(u, mode)
-      case PinMode(u)         => renderPinModal(u, mode)
+      case PasswordMode(u)    => renderPasswordModal(acc, u, mode)
+      case ResetMode(u)       => PasswordLink.render(dict.passwordResetTitle, dict.passwordResetMessage, acc, u.email, auto = false, mode.writer.contramap(_ => Closed))
+      case PinMode(u)         => renderPinModal(acc, u, mode)
+      case DoneMode(t, m, u)  => renderDoneModal(t, m, u, mode)
     }
 
     def renderFilters = {
-      val emailInput = input(
-        cls("w-64 rounded border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-admin-primary"),
-        typ("text"),
-        placeholder(dict.filterByEmail),
-        controlled(
-          value <-- filters.signal.map(_.email),
-          onInput.mapToValue --> { v => filters.update(_.copy(email = v)) },
-        ),
-      )
-
-      val statusSelect = select(
-        cls("rounded border border-gray-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-admin-primary"),
-        value <-- filters.signal.map(_.status.toString),
-        onChange.mapToValue --> { v =>
-          val s = StatusFilter.values.find(_.toString == v).getOrElse(StatusFilter.All)
-          filters.update(_.copy(status = s))
-        },
-        option(value(StatusFilter.All.toString)     , dict.filterStatusAll),
-        option(value(StatusFilter.Active.toString)  , dict.filterStatusActive),
-        option(value(StatusFilter.Inactive.toString), dict.filterStatusInactive),
-      )
+      val emailInput = FilterInput.render(dict.filterByEmail, filters.signal.map(_.email)) { v => filters.update(_.copy(email = v)) }
 
       val kindSelect = select(
-        cls("rounded border border-gray-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-admin-primary"),
+        cls("rounded border border-gray-300 px-3 py-2 text-sm bg-admin-card focus:outline-none focus:ring-2 focus:ring-admin-accent"),
         value <-- filters.signal.map(_.kind.toString),
         onChange.mapToValue --> { v =>
           val k = KindFilter.values.find(_.toString == v).getOrElse(KindFilter.All)
@@ -182,29 +152,18 @@ object UsersView {
       )
 
       div(
-        cls("admin-card !p-4 mb-4 flex flex-wrap items-center gap-3"),
         emailInput,
-        statusSelect,
         kindSelect,
         clearButton,
       )
     }
 
     def renderTable(loaded: Boolean) = Option.when(loaded) {
-      val empty  = rows.map(_.isEmpty).combineWith(filters.signal).map((isEmpty, f) => isEmpty && !f.isEmpty)
-      val totals = rows.map(items => (items.count(_.active), items.count(u => !u.active)))
-      div(
-        renderFilters,
-        StatusSummary.render(totals),
-        div(cls("admin-card"), tbl.render(rows)),
-        child.maybe <-- empty.map(e => Option.when(e)(
-          div(cls("text-sm text-admin-muted text-center py-6"), dict.filterNoUsers)
-        )),
-      )
+      StatusTable.render(rows, filters = Some(renderFilters))(_.active)(tbl.render)
     }
 
     div(
-      fetcher.execute(Endpoints.listUsers(acc)).map(Some(_)) --> data,
+      AppScoped.load(fetcher.execute(Endpoints.listUsers(acc))) --> data,
       PageHeader.render(dict.usersTitle, dict.usersSubtitle, div(
         child.maybe <-- Session.isAdmin.map(Option.when(_)(
           Buttons.primary.amend(dict.usersNew, onClick.mapTo(CreateMode) --> mode)
@@ -212,7 +171,7 @@ object UsersView {
       )),
       child.maybe <-- status.map(_._2),
       child.maybe <-- status.map(_._1).map(renderTable),
-      child.maybe <-- Modal(opened, modalContent),
+      child.maybe <-- SidePanel(opened, modalContent),
     )
   }
 
@@ -254,10 +213,10 @@ object UsersView {
           cls("flex flex-col gap-4 p-6 flex-1"),
           div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnEmail), Input.basic(email)),
         ),
-        child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), err.getMessage)),
+        child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), ErrorText.of(err))),
         div(
           cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
-          Buttons.secondary.amend(dict.cancel, disabled <-- med.disabled, onClick.mapTo(Closed) --> mode),
+          SidePanel.cancel.amend(dict.cancel, disabled <-- med.working, onClick.mapTo(Closed) --> mode),
           Buttons.primary.amend(dict.save, disabled <-- med.disabled, onClick.mapToUnit --> med.trigger),
         )
       )
@@ -271,13 +230,9 @@ object UsersView {
     events : EventBus[CrudEvent]
   )(using dict: Dictionary, fetcher: Fetcher): HtmlElement = {
 
-    val email  = InputVar.of[Email](user.email)
     val active = InputVar.of[Boolean](user.active)
 
-    val req = InputVar.combine(Failure(Exception("")))(email.must, active.must) { (theEmail, isActive) =>
-      if Email.value(theEmail).isBlank then Failure(Exception(dict.usersEmailRequired))
-      else Success(UpdateUserBody(theEmail, isActive))
-    }
+    val req = active.must.map(_.map(UpdateUserBody(user.email, _)))
 
     val med = Mediator.make(req, r => fetcher.execute(Endpoints.updateUser(acc, user.code, r)))
 
@@ -293,13 +248,17 @@ object UsersView {
             label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnCode),
             div(cls("font-mono text-sm text-admin-muted bg-gray-50 rounded px-3 py-2"), UserCode.value(user.code))
           ),
-          div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnEmail), Input.basic(email)),
-          div(cls("flex items-center gap-3"), Input.checkbox(active), label(cls("text-sm text-admin-text"), dict.active)),
+          div(
+            label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnEmail),
+            div(cls("text-sm text-admin-muted bg-gray-50 rounded px-3 py-2"), Email.value(user.email)),
+            div(cls("text-xs text-admin-muted mt-1"), dict.usersEmailFixed),
+          ),
+          Switch.labeled(active, dict.active),
         ),
-        child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), err.getMessage)),
+        child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), ErrorText.of(err))),
         div(
           cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
-          Buttons.secondary.amend(dict.cancel, disabled <-- med.disabled, onClick.mapTo(Closed) --> mode),
+          SidePanel.cancel.amend(dict.cancel, disabled <-- med.working, onClick.mapTo(Closed) --> mode),
           Buttons.primary.amend(dict.save, disabled <-- med.disabled, onClick.mapToUnit --> med.trigger),
         )
       )
@@ -316,16 +275,18 @@ object UsersView {
     val trigger = EventBus[Unit]()
     val result  = trigger.events.flatMapSwitch { _ => fetcher.execute(Endpoints.deleteUser(acc, user.code)) }
     val busy    = Var(false)
+    val error   = Var(Option.empty[Throwable])
 
     modalFrame(dict.deleteTitle, mode)(
       div(
         cls("contents"),
         trigger.events.mapTo(true) --> busy,
+        trigger.events.mapTo(None) --> error,
         result --> { r =>
           busy.set(false)
           r match
-            case Success(_) => events.emit(Deleted(user.code)); mode.set(Closed)
-            case Failure(_) => ()
+            case Success(_)   => events.emit(Deleted(user.code)); mode.set(Closed)
+            case Failure(err) => error.set(Some(err))
         },
         div(
           cls("flex flex-col gap-4 p-6 flex-1"),
@@ -334,17 +295,45 @@ object UsersView {
             MaterialIcon("warning", "text-admin-error-fg text-2xl"),
             p(cls("text-sm text-admin-text"), dict.deleteMessage(Email.value(user.email)))
           ),
+          child.maybe <-- error.signal.map(_.map(ErrorText.render)),
         ),
         div(
           cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
-          Buttons.secondary.amend(dict.cancel, disabled <-- busy.signal, onClick.mapTo(Closed) --> mode),
+          SidePanel.cancel.amend(dict.cancel, disabled <-- busy.signal, onClick.mapTo(Closed) --> mode),
           Buttons.primary.amend(cls("!bg-admin-error-fg hover:!bg-red-700"), dict.confirm, disabled <-- busy.signal, onClick.mapToUnit --> trigger),
         )
       )
     )
   }
 
+  private def renderDoneModal(
+    title   : String,
+    message : String,
+    user    : UserResponse,
+    mode    : Var[ModalMode],
+  )(using dict: Dictionary): HtmlElement = {
+    modalFrame(title, mode)(
+      div(
+        cls("contents"),
+        div(
+          cls("flex flex-col gap-4 p-6 flex-1"),
+          div(cls("text-sm text-admin-muted"), s"${dict.columnEmail}: ${Email.value(user.email)}"),
+          div(
+            cls("flex items-center gap-3 p-4 bg-green-50 rounded-lg"),
+            MaterialIcon("check_circle", "text-green-800 text-2xl"),
+            p(cls("text-sm text-admin-text"), message)
+          ),
+        ),
+        div(
+          cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
+          SidePanel.cancel.amend(dict.close, onClick.mapTo(Closed) --> mode),
+        )
+      )
+    )
+  }
+
   private def renderPasswordModal(
+    acc  : AccountId,
     user : UserResponse,
     mode : Var[ModalMode],
   )(using dict: Dictionary, fetcher: Fetcher): HtmlElement = {
@@ -359,78 +348,30 @@ object UsersView {
         else Success(ChangePasswordBody(user.email, pwd))
     }
 
-    val med = Mediator.make(req, r => fetcher.execute(Endpoints.changePassword(r)))
+    val med = Mediator.make(req, r => fetcher.execute(Endpoints.changePassword(acc, r)))
 
     modalFrame(dict.passwordTitle, mode)(
       div(
         cls("contents"),
         med.wire,
-        med.onlySuccesses.mapTo(Closed) --> mode,
+        med.onlySuccesses.mapTo(DoneMode(dict.passwordTitle, dict.passwordChanged, user)) --> mode,
         div(
           cls("flex flex-col gap-4 p-6 flex-1"),
           div(cls("text-sm text-admin-muted"), s"${dict.columnEmail}: ${Email.value(user.email)}"),
-          div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnPassword), Input.basic(password, kind = Signal.fromValue(InputType.password))),
+          div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnPassword), Input.basic(password, kind = Signal.fromValue(InputType.password)).modify(autoComplete("new-password")), div(cls("text-xs text-admin-muted mt-1"), dict.passwordMinLength)),
         ),
-        child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), err.getMessage)),
+        child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), ErrorText.of(err))),
         div(
           cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
-          Buttons.secondary.amend(dict.cancel, disabled <-- med.disabled, onClick.mapTo(Closed) --> mode),
+          SidePanel.cancel.amend(dict.cancel, disabled <-- med.working, onClick.mapTo(Closed) --> mode),
           Buttons.primary.amend(dict.save, disabled <-- med.disabled, onClick.mapToUnit --> med.trigger),
         )
       )
     )
   }
 
-  private def renderResetModal(
-    user : UserResponse,
-    mode : Var[ModalMode],
-  )(using dict: Dictionary, fetcher: Fetcher): HtmlElement = {
-
-    val trigger = EventBus[Unit]()
-    val link    = Var(Option.empty[Try[PasswordResetResponse]])
-    val busy    = Var(false)
-
-    val stream = trigger.events.flatMapSwitch { _ =>
-      fetcher.execute(Endpoints.resetPassword(PasswordResetBody(user.email)))
-    }
-
-    modalFrame(dict.passwordResetTitle, mode)(
-      div(
-        cls("contents"),
-        trigger.events.mapTo(true) --> busy,
-        stream --> { r =>
-          busy.set(false)
-          link.set(Some(r))
-        },
-        div(
-          cls("flex flex-col gap-4 p-6 flex-1"),
-          div(cls("text-sm text-admin-muted"), s"${dict.columnEmail}: ${Email.value(user.email)}"),
-          child <-- link.signal.map {
-            case None                  => p(cls("text-sm"), dict.passwordResetMessage)
-            case Some(Failure(err))    => p(cls("text-sm text-admin-error-fg"), err.getMessage)
-            case Some(Success(result)) =>
-              val linkText = morbid.types.Link.value(result.link)
-              div(
-                cls("flex flex-col gap-2"),
-                p(cls("text-sm"), dict.passwordResetInfo),
-                div(cls("font-mono text-xs break-all p-3 bg-gray-50 rounded border"), linkText),
-                Buttons.secondary.amend(dict.copyLink, onClick.mapToUnit --> { _ => window.navigator.clipboard.writeText(linkText) })
-              )
-          }
-        ),
-        div(
-          cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
-          Buttons.secondary.amend(dict.close, disabled <-- busy.signal, onClick.mapTo(Closed) --> mode),
-          child <-- link.signal.map {
-            case None => Buttons.primary.amend(dict.confirm, disabled <-- busy.signal, onClick.mapToUnit --> trigger)
-            case _    => span()
-          }
-        )
-      )
-    )
-  }
-
   private def renderPinModal(
+    acc  : AccountId,
     user : UserResponse,
     mode : Var[ModalMode],
   )(using dict: Dictionary, fetcher: Fetcher): HtmlElement = {
@@ -445,22 +386,22 @@ object UsersView {
         else Success(SetPinBody(user.email, thePin))
     }
 
-    val med = Mediator.make(req, r => fetcher.execute(Endpoints.setPin(r)))
+    val med = Mediator.make(req, r => fetcher.execute(Endpoints.setPin(acc, r)))
 
     modalFrame(dict.pinTitle, mode)(
       div(
         cls("contents"),
         med.wire,
-        med.onlySuccesses.mapTo(Closed) --> mode,
+        med.onlySuccesses.mapTo(DoneMode(dict.pinTitle, dict.pinChanged, user)) --> mode,
         div(
           cls("flex flex-col gap-4 p-6 flex-1"),
           div(cls("text-sm text-admin-muted"), s"${dict.columnEmail}: ${Email.value(user.email)}"),
-          div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnPin), Input.basic(pin)),
+          div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnPin), Input.basic(pin, kind = Signal.fromValue(InputType.password)).modify(autoComplete("new-password")), div(cls("text-xs text-admin-muted mt-1"), dict.pinMinLength)),
         ),
-        child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), err.getMessage)),
+        child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), ErrorText.of(err))),
         div(
           cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
-          Buttons.secondary.amend(dict.cancel, disabled <-- med.disabled, onClick.mapTo(Closed) --> mode),
+          SidePanel.cancel.amend(dict.cancel, disabled <-- med.working, onClick.mapTo(Closed) --> mode),
           Buttons.primary.amend(dict.save, disabled <-- med.disabled, onClick.mapToUnit --> med.trigger),
         )
       )

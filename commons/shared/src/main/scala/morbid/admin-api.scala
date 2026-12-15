@@ -50,6 +50,8 @@ case class CreateAccountBody(
   code   : AccountCode,
   name   : AccountName,
   active : Boolean,
+  id     : Option[AccountId] = None, // número da conta no legado (console4), quando ela já existe lá
+  admin  : Option[Email]     = None, // e-mail do administrador, criado junto com a conta
 )
 
 case class UpdateAccountBody(
@@ -146,8 +148,10 @@ case class RoleResponse(
 /* tenants */
 
 case class TenantResponse(
-  id   : TenantId,
-  code : TenantCode,
+  id     : TenantId,
+  code   : TenantCode,
+  name   : TenantName,
+  active : Boolean,
 )
 
 case class CreateTenantBody(
@@ -198,6 +202,8 @@ case class ApiKeyResponse(
   active  : Boolean,
   created : LocalDateTime,
 )
+
+val ApiKeyMaxDays = 3650
 
 case class CreateApiKeyBody(
   email  : Email,

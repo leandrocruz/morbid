@@ -26,10 +26,10 @@ object gip {
   import com.google.firebase.auth.ActionCodeSettings
   import com.google.firebase.auth.UserRecord.UpdateRequest
 
-  sealed trait Identities {
-    def passwordResetLink   (email: Email)                                         : Task[Link]
+  trait Identities {
+    def passwordResetLink   (email: Email, tenant: TenantCode = TenantCode.DEFAULT) : Task[Link]
     def signInWithEmailLink (email: Email, url: String)                            : Task[Link]
-    def changePassword      (email: Email, password: Password)                     : Task[Unit]
+    def changePassword      (email: Email, password: Password, tenant: TenantCode = TenantCode.DEFAULT): Task[Unit]
     def providerGiven       (email: Email, tenant: Option[TenantCode])             : Task[Option[RawIdentityProvider]]
     def providerGiven       (account: AccountId)                                   : Task[Option[RawIdentityProvider]]
     def verify              (req: VerifyGoogleTokenRequest)                        : Task[CloudIdentity]
@@ -93,9 +93,9 @@ object gip {
     override def claims(req: SetClaimsRequest)                           = ZIO.unit
     override def verify             (req: VerifyGoogleTokenRequest)    = ZIO.fail(Exception("TODO: verify"))
     override def getUserByEmail     (email: Email, tenant: TenantCode) = ZIO.fail(Exception("TODO: getUserByEmail"))
-    override def passwordResetLink  (email: Email)                     = ZIO.fail(Exception("TODO: passwordResetLink"))
+    override def passwordResetLink  (email: Email, tenant: TenantCode) = ZIO.fail(Exception("TODO: passwordResetLink"))
     override def signInWithEmailLink(email: Email, url: String)        = ZIO.fail(Exception("TODO: signInWithEmailLink"))
-    override def changePassword     (email: Email, password: Password) = ZIO.fail(Exception("TODO: changePassword"))
+    override def changePassword     (email: Email, password: Password, tenant: TenantCode) = ZIO.fail(Exception("TODO: changePassword"))
 
     override def createUser(eml: Email, tenant: TenantCode, password: Password) = {
       for
@@ -172,12 +172,13 @@ object gip {
         case Some(value)                     => auth.getTenantManager.getAuthForTenant(TenantCode.value(value))
     }
 
-    override def changePassword(email: Email, password: Password) = {
-      ZIO.attemptBlockingIO {
+    override def changePassword(email: Email, password: Password, tenant: TenantCode) = {
+      ZIO.attemptBlocking {
+        val auth   = authGiven(Some(tenant))
         val record = auth.getUserByEmail(Email.value(email))
         val req    = new UpdateRequest(record.getUid).setPassword(Password.value(password))
         auth.updateUser(req)
-      }
+      }.unit
     }
 
     //See https://firebase.google.com/docs/auth/admin/manage-users
@@ -198,9 +199,9 @@ object gip {
       yield wrap(record)
     }
 
-    override def passwordResetLink(email: Email) = {
+    override def passwordResetLink(email: Email, tenant: TenantCode) = {
       for
-        link   <- ZIO.attempt { auth.generatePasswordResetLink(Email.value(email)) }.mapError(e => Exception(s"Error generating password reset link for '$email': ${e.getMessage}", e))
+        link   <- ZIO.attempt { authGiven(Some(tenant)).generatePasswordResetLink(Email.value(email)) }.mapError(e => Exception(s"Error generating password reset link for '$email': ${e.getMessage}", e))
         result <- ZIO.fromOption(Option(link))                                      .mapError(_ => Exception(s"Failed to generate password reset link for '$email'"))
       yield Link.of(result)
     }

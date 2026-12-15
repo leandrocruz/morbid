@@ -1,5 +1,53 @@
 # Morbid
 
+ - [Caio] `POST /app/{app}/account` agora exige a conta raiz, além do papel `adm` no app (403 para as demais).
+ - [Caio] `POST /app/{app}/account`: valida os campos (400) e responde 409 quando o id, o `code`, o usuário ou o e-mail já existem, inclusive em registros deletados. A gravação passou a ser feita em uma transação, sem deixar conta pela metade. Novos códigos `AccountAlreadyExists` (304) e `AccountCodeTaken` (305)
+ - [Caio] admin: os erros do admin-api aparecem com a mensagem do servidor (antes o status era ignorado e aparecia um erro de JSON). O 403 mostra "sem permissão", e as telas de exclusão mostram a falha (antes não mostravam nada)
+ - [Caio] Erros do morbid legado (console4): conta ou usuário repetido responde 409 (`LegacyAccountExists` 306, `LegacyUserExists` 405); fora do ar, sem resposta em 30 s ou 5xx responde 502 (`LegacyUnavailable` 801); as demais recusas, 502 (`LegacyError` 800). O corpo do legado fica só no log
+ - [Caio] `manager/account` e `manager/account/{acc}/user` (criar, alterar e excluir): falhas respondem no formato UEF, em vez de 500 vazio. Dados inválidos = 400; tenant, aplicação, conta ou usuário inexistente = 404; código, identificador ou e-mail repetido = 409. Nome, código, tenant e aplicação são conferidos antes de chamar o legado. E-mail inválido na criação de usuário = 400, também em `POST /user`
+ - [Caio] admin-api: repassa o `code` do morbid (antes repetia o status). Erro inesperado vira "Internal error", com o detalhe só no log. Morbid fora do ar = 502 (`MorbidUnavailable` 700), e não mais "token inválido"
+ - [Caio] admin: mensagens de erro em português e inglês, escolhidas pelo `code`. O formulário de conta avisa quando o código é inválido. `MorbidError` passou para `commons/shared`
+ - [Caio] `manager/account` (criar): código, identificador e número repetidos são conferidos antes de chamar o legado, inclusive em contas excluídas. Com `id`, a conta precisa existir no legado (404, `LegacyAccountNotFound`) com o mesmo nome (409, `LegacyAccountMismatch` 307); antes, um número inexistente criava outra conta lá. Conta, aplicação, plano e os grupos `admin` e `all` são gravados em uma transação (os grupos nunca eram criados). Se falhar depois do legado, o erro traz o número da conta, para repetir com ele (500, `AccountPending` 308)
+ - [Caio] admin: campo opcional "Número da conta no console4" ao criar conta (`CreateAccountBody.id`)
+ - [Caio] `manager/account` (criar): campo opcional `admin` (e-mail). O administrador é criado ou reaproveitado no legado e no Firebase e entra nos grupos `admin` e `all`. E-mail já usado = 409; e-mail de outra conta do legado = 409 com o número dela (`LegacyUserMismatch` 406)
+ - [Caio] Rotas novas, só para a conta raiz: `POST manager/account/{acc}/password/reset`, `password/change` e `user/pin`, para usuários de qualquer conta, no tenant dela. Usuário de SSO = 409 (`SamlUser` 407); sem login no Firebase = 404 (`LoginNotFound` 901). As rotas atuais não mudaram
+ - [Caio] admin-api: senha, link de senha e PIN passaram para `/accounts/{acc}/password/reset`, `/password/change` e `/pin` (antes `/users/...`, que recusavam outra conta). Publicar junto com a tela
+ - [Caio] admin: campo "Email do administrador" ao criar conta. Depois de salvar, mostra o link de senha para copiar, com opção de gerar de novo se falhar
+ - [Caio] admin: excluir aplicação envia o id (antes enviava o código e sempre falhava). Os botões de Aplicações e Tenants aparecem para quem é `adm` em qualquer aplicação, a mesma regra do admin-api, sem precisar escolher uma antes
+ - [Caio] admin: editar tenant abre com o nome e o status atuais (antes trazia o código no lugar do nome e sempre ativo, e salvar gravava isso). `TenantResponse` ganhou `name` e `active`
+ - [Caio] Excluir aplicação ou tenant inexistente responde 404 (antes, sucesso)
+ - [Caio] Excluir aplicação com contas ligadas (ativas ou não) responde 409 com a quantidade (`ApplicationInUse` 203). O mesmo para tenant com contas (`TenantInUse` 103)
+ - [Caio] Criar ou editar aplicação ou tenant com código ou nome repetido responde 409 (`ApplicationTaken` 202, `TenantTaken` 102), em vez de 500
+ - [Caio] `manager/account` (alterar): `active` passa a ser gravado (antes era sempre `true`). Conta inexistente ou excluída = 404, sem trazê-la de volta
+ - [Caio] Editar usuário (`POST /user` e `manager/account/{acc}/user`): o usuário precisa ser da conta e não estar excluído (404, `UserNotFound`), e o e-mail não pode mudar (409, `EmailNotEditable` 408). Antes a resposta trazia o e-mail novo, o banco ficava com o antigo e o `code` passava a ser o do login do e-mail novo. **Afeta a partner-api** (`updateUser` com outro e-mail). No admin, o e-mail aparece só para leitura
+ - [Caio] `manager/account/{acc}/apps/{code}` (ligar): cria os grupos `admin` e `all` e o plano padrão que faltarem, em uma transação, e religa uma aplicação desligada (antes, 500). Conta inexistente ou inativa = 404
+ - [Caio] admin: contas e usuários excluídos, e chaves de API revogadas, não aparecem mais nas listas
+ - [Caio] A conta raiz não pode ser excluída nem desativada (409, `RootAccountProtected` 309), nem o próprio usuário pelas rotas de manager (409, `OwnUser` 409)
+ - [Caio] admin: recarregar ou abrir direto uma página de dentro da conta (`/accounts/{acc}/users` etc.) mostra a página certa, e não a lista de contas
+ - [Caio] admin: os painéis laterais fecham com Esc e com clique fora (`SidePanel`, no lugar do `Modal` do medulla). Continuam abertos durante a gravação e ao mostrar a chave de API, que só aparece uma vez. O botão Cancelar não fica mais travado com o formulário inválido
+ - [Caio] admin: busca de contas e usuários ignora acentos. O tenant da conta nova é escolhido em uma lista, e o filtro de contas mostra o nome dele
+ - [Caio] admin: o PIN não aparece ao digitar, e a troca de senha e de PIN mostra a confirmação
+ - [Caio] Chave de API: a validade precisa ser um número inteiro de 1 a 3650 dias (400). Antes, um texto virava 365 e valores como -5 eram aceitos
+ - [Caio] admin: usuários, provedores e chaves recarregam ao trocar a aplicação no topo, e sem aplicação a tela pede para escolher uma
+ - [Caio] admin: interruptor (`Switch`) no lugar do checkbox para ativar e desativar, e para ligar aplicações à conta. Se a ligação falhar, ele volta à posição real
+ - [Caio] admin: X dentro dos filtros digitados de contas e usuários, para limpar o campo
+ - [Caio] admin: a seta das listas não fica mais colada na borda direita
+ - [Caio] admin: as telas internas da conta (usuários, grupos, provedores, chaves e apps) e a de papéis mostram o caminho de volta com o nome da conta, e o menu continua marcado
+ - [Caio] admin: abas Todas, Ativas e Inativas com a contagem, no mesmo quadro da tabela. Substituem os totais soltos e o filtro de status, e valem também para aplicações, tenants, provedores e chaves de API
+ - [Caio] admin: botão de modo escuro no topo, lembrado no navegador, e bandeiras na escolha do idioma (`public/flags`)
+ - [Caio] admin: status Ativo em verde e Inativo em vermelho, em tons suaves
+ - [Caio] admin: as colunas das tabelas têm largura fixa e não mexem ao filtrar ou trocar de aba
+ - [Caio] admin: menu lateral e marca redesenhados. Os itens são links (abrem em outra aba) e a marca leva à página inicial
+ - [Caio] admin: clicar no título da coluna ordena a tabela, crescente ou decrescente (`views/dataTable.scala` no lugar do `DataTable` do medulla)
+ - [Caio] admin: tabelas com páginas de 10 (padrão), 25, 50 ou 100 itens. Antes mostravam todos de uma vez
+ - [Caio] admin: ao abrir um cadastro ou edição, o cursor já começa no primeiro campo
+ - [Caio] Provedores e grupos: código, domínio ou nome repetido responde 409 (`ProviderTaken` 1002, `GroupTaken` 602), e inexistente ou excluído responde 404 (`ProviderNotFound` 1001, `GroupNotFound` 601). Antes era 500, ou sucesso sem gravar nada. Criar provedor em conta inexistente = 404
+ - [Caio] Editar tenant ou aplicação inexistente responde 404 (antes, sucesso sem gravar nada e 500)
+ - [Caio] Aplicação, tenant, provedor e grupo: código e nome vazios ou maiores que a coluna do banco = 400. Na criação, o código só aceita letras, números, ponto, hífen e sublinhado. O domínio do provedor precisa ser válido
+ - [Caio] Criar grupo com papel inexistente (`RoleNotFound` 603) ou chave de API com grupo inexistente responde 404 antes de gravar. Antes o item era ignorado, e a chave saía sem a permissão pedida. **`POST /group` e `/group/delete` também são usados pelo presto-console**: só mudam respostas que antes eram 500, o nome vazio e o papel inexistente na criação
+ - [Caio] admin: as mensagens de campo inválido aparecem traduzidas e dizem o que corrigir (`InvalidField`, compartilhado com o servidor)
+ - [Caio] admin: os painéis de senha e de PIN mostram o tamanho mínimo, e os painéis laterais têm largura fixa
+
 ## Release v3.3.0
 LTS: 13/12/2026
 

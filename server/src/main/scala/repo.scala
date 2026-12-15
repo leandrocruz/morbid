@@ -404,6 +404,7 @@ object repo {
         case r: FindAccountById         => accountById(r)
         case r: FindAccountByProvider   => accountByProvider(r)
         case r: FindAccountByIdentifier => accountByIdentifier(r)
+        case r: FindAccountConflicts    => accountConflicts(r)
         case r: FindApplication        => applicationGiven(r)
         case r: FindApplicationDetails => applicationDetails(r)
         case r: FindApplications       => applicationDetailsGiven(r)
@@ -420,6 +421,7 @@ object repo {
         case r: FindGroupsByUser       => groupsByUser(r)
         case r: SetUserGroups          => setUserGroups(r)
         case r: LinkAccountToApp       => linkAccountToApp(r)
+        case r: RestoreAccountInApp    => restoreAccountInApp(r)
         case r: LinkUsersToGroup       => linkGroups(r)
         case r: UnlinkUsersFromGroup   => ZIO.fail(Exception("TODO: UnlinkUsersFromGroup"))
         case r: LinkGroupToRoles       => ZIO.fail(Exception("TODO: LinkGroupToRoles"))
@@ -428,6 +430,7 @@ object repo {
         case r: RemoveGroup            => removeGroup(r)
         case r: RemoveUser             => removeUser(r)
         case r: FindUserEntriesByEmail => userEntriesGiven(r)
+        case r: FindUserEntryById      => userEntryGiven(r)
         case r: ReactivateUser         => reactivateUser(r)
         case r: UsersByAccount         => usersByAccount(r)
         case r: UserExists             => userExists(r)
@@ -608,7 +611,7 @@ object repo {
         now <- Clock.localDateTime
         row  = AccountToPlanRow(acc = request.acc, plan = request.plan, created = now)
         _   <- ZIO.log(s"Linking account ${request.acc} to plan ${request.plan}")
-        _   <- exec(run(quote { account2plan.insertValue(lift(row)) }))
+        _   <- exec(run(quote { account2plan.insertValue(lift(row)).onConflictUpdate(_.acc, _.plan)((t, e) => t.deleted -> e.deleted) })) // plano removido volta
       } yield ()
     }
 
@@ -734,7 +737,7 @@ object repo {
         deleted    = None,
         tenant     = tenant.id,
         tenantCode = tenant.code,
-        active     = true,
+        active     = request.active,
         code       = request.code,
         name       = request.name,
         identifier = request.identifier
@@ -761,7 +764,7 @@ object repo {
 
         def update(row: AccountRow) = {
           inline def stmt = quote {
-            accounts.filter(_.id == lift(row.id))
+            accounts.filter(acc => acc.id == lift(row.id) && acc.deleted.isEmpty)
               .update(
                 _.name    -> lift(row.name),
                 _.deleted -> lift(row.deleted),
@@ -770,8 +773,9 @@ object repo {
           }
 
           for
-            _ <- ZIO.log(s"Updating account '${row.id}' - '${row.name}'")
-            _ <- exec(run(stmt))
+            _     <- ZIO.log(s"Updating account '${row.id}' - '${row.name}' (active:${row.active})")
+            count <- exec(run(stmt))
+            _     <- ZIO.when(count != 1) { ZIO.fail(errors.accountNotFoundError(row.id)) }
           yield raw
         }
 
@@ -878,7 +882,7 @@ object repo {
         for
           _     <- ZIO.log(s"Removing user '${request.code}' from account '${request.acc}'")
           count <- exec(run(stmt))
-          _     <- ZIO.when(count != 1) { ZIO.fail(Exception(s"Error removing user '${request.code}' (count: $count)"))}
+          _     <- ZIO.when(count != 1) { ZIO.fail(errors.userNotFoundError(request.code))}
         yield count
       }
 
@@ -894,6 +898,13 @@ object repo {
       for
         rows <- exec(run(query))
       yield rows.map(_.transformInto[RawUserEntry])
+    }
+
+    private def userEntryGiven(request: FindUserEntryById): Task[Option[RawUserEntry]] = {
+      inline def query = quote { users.filter(_.id == lift(request.id)) }
+      for
+        rows <- exec(run(query))
+      yield rows.headOption.map(_.transformInto[RawUserEntry])
     }
 
     // Grupos não são tocados: o RemoveUser não desfaz os vínculos, então o usuário volta com os que tinha
@@ -923,7 +934,7 @@ object repo {
 
         for
           count <- exec(run(stmt))
-          _     <- ZIO.when(count != 1) { ZIO.fail(Exception(s"Error removing account '${request.id}'")) }
+          _     <- ZIO.when(count != 1) { ZIO.fail(errors.accountNotFoundError(request.id)) }
         yield ()
       }
 
@@ -1031,13 +1042,13 @@ object repo {
 
       def remove(now: Option[LocalDateTime]) = {
         inline def stmt = quote {
-          groups.filter(g => g.acc == lift(request.acc) && g.app == lift(request.app) && g.code == lift(request.code)).update(_.deleted -> lift(now))
+          groups.filter(g => g.acc == lift(request.acc) && g.app == lift(request.app) && g.code == lift(request.code) && g.deleted.isEmpty).update(_.deleted -> lift(now))
         }
 
         for
           _     <- ZIO.log(s"Removing group '${request.code}' from application '${request.app}' from account '${request.acc}'")
           count <- exec(run(stmt))
-          _     <- ZIO.when(count != 1) { ZIO.fail(Exception(s"Error removing group '${request.code}' (count: $count)"))}
+          _     <- ZIO.when(count == 0) { ZIO.fail(errors.groupNotFoundError(request.code)) }
         yield count
       }
 
@@ -1394,6 +1405,26 @@ object repo {
       }
     }
 
+    private def accountConflicts(request: FindAccountConflicts): Task[Seq[RawAccount]] = {
+
+      // Sem id ou sem identificador, compara com um valor que nenhuma conta tem
+      val id         = request.id.getOrElse(AccountId.of(0))
+      val identifier = request.identifier.getOrElse(AccountIdentifier.of(""))
+
+      inline def query = quote {
+        for
+          ten <- tenants
+          acc <- accounts.join(_.tenant == ten.id) if acc.id == lift(id) || acc.code == lift(request.code) || acc.identifier.contains(lift(identifier))
+        yield (ten, acc)
+      }
+
+      for
+        rows <- exec(run(query))
+      yield rows.map {
+        case (tenant, account) => account.into[RawAccount].withFieldConst(_.tenantCode, tenant.code).transform
+      }
+    }
+
     private def applicationDetailsGiven(request: FindApplications): Task[Seq[RawApplicationDetails]] = {
 
       inline def query = quote {
@@ -1463,6 +1494,26 @@ object repo {
         row =  AccountToAppRow(request.acc, request.app, now, None)
         _   <- exec(run(stmt(row)))
       yield ()
+    }
+
+    private def restoreAccountInApp(request: RestoreAccountInApp): Task[Long] = {
+
+      inline def link = quote {
+        account2app
+          .filter(a => a.acc == lift(request.acc) && a.app == lift(request.app))
+          .update(_.deleted -> lift(Option.empty[LocalDateTime]))
+      }
+
+      inline def restoreGroups = quote {
+        groups
+          .filter(g => g.acc == lift(request.acc) && g.app == lift(request.app) && liftQuery(request.groups).contains(g.code))
+          .update(_.deleted -> lift(Option.empty[LocalDateTime]))
+      }
+
+      for
+        count <- exec(run(link))
+        _     <- exec(run(restoreGroups))
+      yield count
     }
 
     private def linkGroups(cmd: LinkUsersToGroup): Task[Unit] = {
@@ -1645,24 +1696,39 @@ object repo {
             _.name   -> lift(request.name),
             _.active -> lift(request.active)
           )
-          .returning(a => a)
+          .returningMany(a => a)
       }
 
       for
         _   <- ZIO.log(s"Updating application '${request.id}' - name: '${request.name}', active: ${request.active}")
-        row <- exec(run(stmt))
+        row <- exec(run(stmt)).map(_.headOption).someOrFail(errors.applicationNotFoundError(request.id))
       yield row.transformInto[RawApplicationDetails]
     }
 
+    // Excluir a aplicação tira o acesso de todas as contas ligadas a ela, então só sem nenhuma (inativas também contam)
     private def removeApplication(request: RemoveApplication): Task[Long] = {
-      for
-        now <- Clock.localDateTime
-        n   <- exec(run(quote {
-                 applications
-                   .filter(a => a.id == lift(request.id) && a.deleted.isEmpty)
-                   .update(_.deleted -> lift(Option(now): Option[LocalDateTime]), _.active -> lift(false))
-               }))
-      yield n
+
+      inline def linked = quote {
+        for
+          a2a <- account2app                       if a2a.deleted.isEmpty && a2a.app == lift(request.id)
+          acc <- accounts.join(_.id == a2a.acc)    if acc.deleted.isEmpty
+        yield acc.id
+      }
+
+      def remove = {
+        for
+          now   <- Clock.localDateTime
+          count <- exec(run(linked.size))
+          _     <- ZIO.when(count > 0) { ZIO.fail(errors.applicationInUseError(request.id, count)) }
+          n     <- exec(run(quote {
+                     applications
+                       .filter(a => a.id == lift(request.id) && a.deleted.isEmpty)
+                       .update(_.deleted -> lift(Option(now): Option[LocalDateTime]), _.active -> lift(false))
+                   }))
+        yield n
+      }
+
+      transaction(remove)
     }
 
     private def allApplications: Task[Seq[RawApplicationDetails]] = {
@@ -1767,14 +1833,15 @@ object repo {
 
       def update(id: TenantId, now: LocalDateTime): Task[RawTenantDetails] = {
         inline def stmt = quote {
-          tenants.filter(_.id == lift(id)).update(
+          tenants.filter(t => t.id == lift(id) && t.deleted.isEmpty).update(
             _.code   -> lift(request.code),
             _.name   -> lift(request.name),
             _.active -> lift(request.active),
           )
         }
         for
-          _ <- exec(run(stmt))
+          n <- exec(run(stmt))
+          _ <- ZIO.when(n == 0) { ZIO.fail(errors.tenantNotFoundError(id)) }
         yield build(now, id)
       }
 
@@ -1786,15 +1853,25 @@ object repo {
       yield result
     }
 
+    // Como em removeApplication: excluir o tenant tira o acesso de todas as contas dele
     private def removeTenant(request: RemoveTenant): Task[Long] = {
-      for
-        now <- Clock.localDateTime
-        n   <- exec(run(quote {
-                 tenants
-                   .filter(t => t.id == lift(request.id) && t.deleted.isEmpty)
-                   .update(_.deleted -> lift(Option(now): Option[LocalDateTime]), _.active -> lift(false))
-               }))
-      yield n
+
+      inline def linked = quote { accounts.filter(acc => acc.tenant == lift(request.id) && acc.deleted.isEmpty) }
+
+      def remove = {
+        for
+          now   <- Clock.localDateTime
+          count <- exec(run(linked.size))
+          _     <- ZIO.when(count > 0) { ZIO.fail(errors.tenantInUseError(request.id, count)) }
+          n     <- exec(run(quote {
+                     tenants
+                       .filter(t => t.id == lift(request.id) && t.deleted.isEmpty)
+                       .update(_.deleted -> lift(Option(now): Option[LocalDateTime]), _.active -> lift(false))
+                   }))
+        yield n
+      }
+
+      transaction(remove)
     }
 
     /* ----------  Identity Providers (admin-only) ---------- */
@@ -1832,7 +1909,7 @@ object repo {
 
       def update(id: ProviderId, now: LocalDateTime): Task[RawIdentityProvider] = {
         inline def stmt = quote {
-          providers.filter(p => p.id == lift(id) && p.account == lift(request.account)).update(
+          providers.filter(p => p.id == lift(id) && p.account == lift(request.account) && p.deleted.isEmpty).update(
             _.active -> lift(request.active),
             _.domain -> lift(request.domain),
             _.kind   -> lift(request.kind),
@@ -1841,7 +1918,8 @@ object repo {
           )
         }
         for
-          _ <- exec(run(stmt))
+          n <- exec(run(stmt))
+          _ <- ZIO.when(n == 0) { ZIO.fail(errors.providerNotFoundError(id)) }
         yield build(now, id)
       }
 

@@ -3,8 +3,6 @@ package morbid.admin.views
 import com.raquo.laminar.api.L.*
 import medulla.fetch.Fetcher
 import medulla.ui.inputs.{InputVar, given}
-import medulla.ui.modal.Modal
-import medulla.ui.table.DataTable
 import medulla.ui.{Buttons, Input}
 import medulla.utils.Mediator
 import morbid.admin.*
@@ -51,11 +49,11 @@ object ProvidersView {
     }
 
     def columns(mode: Var[ModalMode]) = Seq(
-      DataTable.Column[ProviderResponse](dict.columnName          , it => span(ProviderName.value(it.name))),
-      DataTable.Column[ProviderResponse](dict.columnCode          , it => span(cls("font-mono text-xs"), ProviderCode.value(it.code))),
-      DataTable.Column[ProviderResponse](dict.providersDomain     , it => span(Domain.value(it.domain))),
-      DataTable.Column[ProviderResponse](dict.providersKind       , it => span(kindLabel(it.kind))),
-      DataTable.Column[ProviderResponse](dict.columnStatus        , it => StatusLabel.render(it.active)),
+      DataTable.Column[ProviderResponse](dict.columnName          , it => span(ProviderName.value(it.name))).sortBy(it => ProviderName.value(it.name)),
+      DataTable.Column[ProviderResponse](dict.columnCode          , it => span(cls("font-mono text-xs"), ProviderCode.value(it.code))).sortBy(it => ProviderCode.value(it.code)),
+      DataTable.Column[ProviderResponse](dict.providersDomain     , it => span(Domain.value(it.domain))).sortBy(it => Domain.value(it.domain)),
+      DataTable.Column[ProviderResponse](dict.providersKind       , it => span(kindLabel(it.kind))).sortBy(it => kindLabel(it.kind)),
+      DataTable.Column[ProviderResponse](dict.columnStatus        , it => StatusLabel.render(it.active)).sortBy(it => StatusLabel.text(it.active)),
       DataTable.Column[ProviderResponse](dict.columnActions       , it => actionBtns(mode, it)),
     )
 
@@ -75,7 +73,7 @@ object ProvidersView {
     val data    = Var(Option.empty[Try[Seq[ProviderResponse]]])
     val mode    = Var(Closed.asInstanceOf[ModalMode])
     val events  = EventBus[CrudEvent]()
-    val changes = events.events.scanLeft(Seq.empty[CrudEvent])(_ :+ _)
+    val changes = AppScoped.changes(events.events)
     val tbl     = DataTable.simple(columns(mode), _.id)
     val rows    = changes.combineWith(data).map {
       case (chs, Some(Success(items))) => applyChanges(tbl)(chs, items).sortBy(p => ProviderName.value(p.name))
@@ -88,7 +86,7 @@ object ProvidersView {
 
     val status = data.signal.map {
       case None               => (false, Some(div(dict.loading)))
-      case Some(Failure(err)) => (false, Some(div(s"Load Error: ${err.getMessage}")))
+      case Some(Failure(err)) => (false, Some(div(s"${dict.loadError}: ${ErrorText.of(err)}")))
       case _                  => (true , None)
     }
 
@@ -100,7 +98,7 @@ object ProvidersView {
     }
 
     def renderTable(loaded: Boolean) = Option.when(loaded) {
-      div(cls("admin-card"), tbl.render(rows))
+      StatusTable.render(rows)(_.active)(tbl.render)
     }
 
     val headerAction = div(
@@ -110,11 +108,11 @@ object ProvidersView {
     )
 
     div(
-      fetcher.execute(Endpoints.listProviders(acc)).map(Some(_)) --> data,
+      AppScoped.load(fetcher.execute(Endpoints.listProviders(acc))) --> data,
       PageHeader.render(dict.providersTitle, s"${dict.providersSubtitle} (acc #${AccountId.value(acc)})", headerAction),
       child.maybe <-- status.map(_._2),
       child.maybe <-- status.map(_._1).map(renderTable),
-      child.maybe <-- Modal(opened, modalContent),
+      child.maybe <-- SidePanel(opened, modalContent),
     )
   }
 
@@ -167,12 +165,12 @@ object ProvidersView {
         div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnName), Input.basic(name)),
         div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.providersDomain), Input.basic(domain)),
         div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.providersKind), kindSelect(kind)),
-        div(cls("flex items-center gap-3"), Input.checkbox(active), label(cls("text-sm text-admin-text"), dict.active)),
+        Switch.labeled(active, dict.active),
       ),
-      child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), err.getMessage)),
+      child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), ErrorText.of(err))),
       div(
         cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
-        Buttons.secondary.amend(dict.cancel, disabled <-- med.disabled, onClick.mapTo(Closed) --> mode),
+        SidePanel.cancel.amend(dict.cancel, disabled <-- med.working, onClick.mapTo(Closed) --> mode),
         Buttons.primary.amend(dict.save, disabled <-- med.disabled, onClick.mapToUnit --> med.trigger),
       )
     )
@@ -217,12 +215,12 @@ object ProvidersView {
         div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnName), Input.basic(name)),
         div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.providersDomain), Input.basic(domain)),
         div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.providersKind), kindSelect(kind)),
-        div(cls("flex items-center gap-3"), Input.checkbox(active), label(cls("text-sm text-admin-text"), dict.active)),
+        Switch.labeled(active, dict.active),
       ),
-      child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), err.getMessage)),
+      child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), ErrorText.of(err))),
       div(
         cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
-        Buttons.secondary.amend(dict.cancel, disabled <-- med.disabled, onClick.mapTo(Closed) --> mode),
+        SidePanel.cancel.amend(dict.cancel, disabled <-- med.working, onClick.mapTo(Closed) --> mode),
         Buttons.primary.amend(dict.save, disabled <-- med.disabled, onClick.mapToUnit --> med.trigger),
       )
     )
@@ -238,14 +236,16 @@ object ProvidersView {
     val trigger = EventBus[Unit]()
     val result  = trigger.events.flatMapSwitch { _ => fetcher.execute(Endpoints.deleteProvider(acc, item.id)) }
     val busy    = Var(false)
+    val error   = Var(Option.empty[Throwable])
 
     div(
       trigger.events.mapTo(true) --> busy,
+      trigger.events.mapTo(None) --> error,
       result --> { r =>
         busy.set(false)
         r match
-          case Success(_) => events.emit(Deleted(item.id)); mode.set(Closed)
-          case Failure(_) => ()
+          case Success(_)   => events.emit(Deleted(item.id)); mode.set(Closed)
+          case Failure(err) => error.set(Some(err))
       },
       cls("flex flex-col h-full"),
       div(
@@ -260,10 +260,11 @@ object ProvidersView {
           MaterialIcon("warning", "text-admin-error-fg text-2xl"),
           p(cls("text-sm text-admin-text"), dict.deleteMessage(ProviderName.value(item.name)))
         ),
+        child.maybe <-- error.signal.map(_.map(ErrorText.render)),
       ),
       div(
         cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
-        Buttons.secondary.amend(dict.cancel, disabled <-- busy.signal, onClick.mapTo(Closed) --> mode),
+        SidePanel.cancel.amend(dict.cancel, disabled <-- busy.signal, onClick.mapTo(Closed) --> mode),
         Buttons.primary.amend(cls("!bg-admin-error-fg hover:!bg-red-700"), dict.confirm, disabled <-- busy.signal, onClick.mapToUnit --> trigger),
       )
     )

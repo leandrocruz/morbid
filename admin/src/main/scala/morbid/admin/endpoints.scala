@@ -58,9 +58,9 @@ object Endpoints {
   def updateUser   (acc: AccountId, code: UserCode, body: UpdateUserBody) =
     protectedRequest(s"/api/accounts/${AccountId.value(acc)}/users/${UserCode.value(code)}").put[UpdateUserBody, UserResponse](body)
   def deleteUser   (acc: AccountId, code: UserCode)                = protectedRequest(s"/api/accounts/${AccountId.value(acc)}/users/${UserCode.value(code)}")   .delete[String, Boolean]("")
-  def changePassword(body: ChangePasswordBody)                     = protectedRequest("/api/users/password/change")                                            .post[ChangePasswordBody, Boolean](body)
-  def resetPassword (body: PasswordResetBody)                      = protectedRequest("/api/users/password/reset")                                             .post[PasswordResetBody, PasswordResetResponse](body)
-  def setPin        (body: SetPinBody)                             = protectedRequest("/api/users/pin")                                                        .post[SetPinBody, Boolean](body)
+  def changePassword(acc: AccountId, body: ChangePasswordBody)     = protectedRequest(s"/api/accounts/${AccountId.value(acc)}/password/change")                                            .post[ChangePasswordBody, Boolean](body)
+  def resetPassword (acc: AccountId, body: PasswordResetBody)      = protectedRequest(s"/api/accounts/${AccountId.value(acc)}/password/reset")                                             .post[PasswordResetBody, PasswordResetResponse](body)
+  def setPin        (acc: AccountId, body: SetPinBody)             = protectedRequest(s"/api/accounts/${AccountId.value(acc)}/pin")                                                        .post[SetPinBody, Boolean](body)
 
   /* groups */
 
@@ -80,7 +80,7 @@ object Endpoints {
   def listApplications                             = systemRequest("/api/applications").get[Seq[ApplicationResponse]]
   def createApplication(body: CreateApplicationBody) = systemRequest("/api/applications").post[CreateApplicationBody, ApplicationResponse](body)
   def updateApplication(body: UpdateApplicationBody) = systemRequest("/api/applications").put [UpdateApplicationBody, ApplicationResponse](body)
-  def deleteApplication(code: ApplicationCode)       = systemRequest(s"/api/applications/${ApplicationCode.value(code)}").delete[String, Boolean]("")
+  def deleteApplication(id: ApplicationId)           = systemRequest(s"/api/applications/${ApplicationId.value(id)}").delete[String, Boolean]("")
 
   /* roles — system-wide read, keyed by path app code */
 

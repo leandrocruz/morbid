@@ -6,7 +6,7 @@ import guara.utils.SafeResponse.*
 import guara.utils.{Origin, ensureResponse, parse}
 import io.scalaland.chimney.dsl.*
 import morbid.MorbidError.*
-import morbid.accounts.AccountManager
+import morbid.accounts.{AccountManager, catalogConflict, codeProblem, domainProblem, isValidEmail, nameProblem, userConflict, validateName}
 import morbid.commands.*
 import morbid.config.MorbidConfig
 import morbid.domain.*
@@ -14,13 +14,13 @@ import morbid.domain.raw.*
 import morbid.domain.requests.*
 import morbid.domain.token.{SingleAppToken, SingleAppUser, Token}
 import morbid.gip.*
-import morbid.legacy.{CreateLegacyAccountRequest, CreateLegacyUserRequest, LegacyMorbid, LegacyUser}
+import morbid.legacy.{CreateLegacyUserRequest, LegacyMorbid, LegacyUser}
 import morbid.passwords.PasswordGenerator
 import morbid.pins.PinManager
 import morbid.protocol.{given, *}
 import morbid.proto.*
 import morbid.repo.Repo
-import morbid.secure.{AppRoute, appRoute, role}
+import morbid.secure.{AppRoute, OnlyRoot, appRoute, role}
 import morbid.tokens.*
 import morbid.types.*
 import morbid.utils.*
@@ -154,13 +154,18 @@ object router {
         case Some(application) => Response.json(application.toJson)
     }
 
+    private def ensureValid(problems: Option[String]*): Task[Unit] = ZIO.whenDiscard(problems.exists(_.isDefined)) {
+      GuaraError.fail(BadRequest, Status.BadRequest, problems.flatten.mkString(InvalidField.Separator))
+    }
+
     private def createApplication(request: Request): Task[Response] = ensureResponse {
       for
         tk      <- tokenFrom(request)
         _       <- requireRootAccount(request)
         req     <- request.body.parse[CreateApplicationRequest]().mapError(e => ReturnResponseError(Response.badRequest(e.getMessage)))
         _       <- ZIO.logInfo(s"Creating application '${req.code}' - name: '${req.name}' || Requested by: ${tk.user.details.email}")
-        created <- repo.exec(CreateApplication(req.code, req.name))
+        _       <- ensureValid(codeProblem(ApplicationCode.value(req.code), 16, isNew = true), nameProblem(ApplicationName.value(req.name), 256))
+        created <- repo.exec(CreateApplication(req.code, req.name)).mapError(catalogConflict)
       yield Response.json(created.toJson)
     }.toTask
 
@@ -170,7 +175,8 @@ object router {
         _       <- requireRootAccount(request)
         req     <- request.body.parse[UpdateApplicationRequest]().mapError(e => ReturnResponseError(Response.badRequest(e.getMessage)))
         _       <- ZIO.logInfo(s"Updating application '${req.id}' - name: '${req.name}', active: ${req.active} || Requested by: ${tk.user.details.email}")
-        updated <- repo.exec(UpdateApplication(req.id, req.name, req.active))
+        _       <- ensureValid(nameProblem(ApplicationName.value(req.name), 256))
+        updated <- repo.exec(UpdateApplication(req.id, req.name, req.active)).mapError(catalogConflict)
       yield Response.json(updated.toJson)
     }.toTask
 
@@ -414,6 +420,13 @@ object router {
         )
       }
 
+      def ensureRoles(account: AccountCode, application: ApplicationCode, wanted: Seq[RoleCode]): Task[Unit] = {
+        for
+          known <- repo.exec(FindRoles(account, application)).map(_.map(_.code))
+          _     <- ZIO.foreachDiscard(wanted.find(!known.contains(_))) { code => ZIO.fail(errors.roleNotFoundError(code)) }
+        yield ()
+      }
+
       def uniqueCode: Task[GroupCode] = ZIO.attempt(GroupCode.of(Random.alphanumeric.take(16).mkString("")))
 
       for
@@ -424,8 +437,10 @@ object router {
         _       <- ZIO.logInfo(s"Storing group '${req.name} (${req.id}/$code)' with '${req.users.length}' users, '${req.roles.length}' roles, app '${app.details.code}', account '${token.user.details.account}', tenant '${token.user.details.tenant}'")
         _       <- ZIO.foreach(req.roles) { code => ZIO.logInfo(s"role: $code") }
         _       <- ZIO.foreach(req.users) { code => ZIO.logInfo(s"user: $code") }
+        _       <- ensureValid(codeProblem(GroupCode.value(code), 16, isNew = req.id.isEmpty), nameProblem(GroupName.value(req.name), 64))
+        _       <- ZIO.when(req.id.isEmpty && req.roles.nonEmpty) { ensureRoles(token.user.details.accountCode, application, req.roles) }
         create  =  build(req, app, code, now)
-        created <- repo.exec(create)
+        created <- repo.exec(create).mapError(catalogConflict)
       yield Response.json(created.toJson)
     }
 
@@ -433,7 +448,8 @@ object router {
       request             : Request,
       getAccount          : ()         => Task[RawAccount],
       getApplication      : ()         => Task[RawApplicationDetails],
-      validateSameAccount : LegacyUser => Task[Unit]
+      validateSameAccount : LegacyUser => Task[Unit],
+      validateUpdate      : StoreUserRequest => Task[Unit] = _ => ZIO.unit
     ): Task[Response] = {
 
       def buildRequest(req: StoreUserRequest, account: RawAccount, code: String) =
@@ -486,6 +502,16 @@ object router {
         yield same.headOption
       }
 
+      // O e-mail não muda na edição: ele identifica o usuário no Firebase e no legado, que não tem como alterá-lo
+      def ensureEditable(req: StoreUserRequest, acc: RawAccount): Task[Unit] = {
+        for
+          id   <- ZIO.fromOption(req.id).mapError(GuaraError.of(BadRequest, Status.BadRequest, "Missing parameter 'id'"))
+          user <- repo.exec(FindUserEntryById(id)).map(_.filter(u => u.account == acc.id && u.deleted.isEmpty)).orNotFound(UserNotFound, s"Can't find user '$id' on account '${acc.id}'")
+          _    <- ZIO.unless(user.email.toLowerCase == req.email.toLowerCase) { ZIO.fail(errors.emailNotEditableError(user.email)) }
+          _    <- validateUpdate(req)
+        yield ()
+      }
+
       def alreadyExists(req: StoreUserRequest) = GuaraError.fail(UserAlreadyExists, Status.Conflict, s"User '${req.email}' already exists")
 
       // Deletado: grupos continuam os de antes da remoção (vínculos não são apagados), por isso não religa ao ALL
@@ -524,13 +550,17 @@ object router {
         yield acc
       }
 
+      def storeError(store: StoreUser)(err: Throwable) = userConflict(store.id, store.email)(err) match
+        case conflict: ReturnUnifiedError => conflict
+        case other                        => GuaraError.of(UsersError, s"Error storing user '${store.email}'")(other)
+
       def create(req: StoreUserRequest, acc: RawAccount, app: RawApplicationDetails, pass: Password) = {
         for
           legacy <- handleLegacyMorbid(req, acc)
           fbUser <- handleFirebaseUser(legacy, acc, pass)
           store  = buildRequest(legacy, acc, fbUser.id).copy(email = req.email.toLowerCase)
           _      <- ZIO.logInfo(s"Storing user ${store.id} - ${store.email} || Account ${store.account.id} || Tenant ${store.account.tenantCode} || Update: ${store.update}")
-          user   <- repo.exec(store).mapError(GuaraError.of(UsersError, s"Error storing user '${store.email}'"))
+          user   <- repo.exec(store).mapError(storeError(store))
           _      <- ZIO.logInfo(s"User ${user.id} - ${user.email} stored")
           _      <- ZIO.when(req.id.isEmpty && !req.update) { whenNewUser(acc, user, app) }
         yield Response.json(user.toJson)
@@ -538,9 +568,11 @@ object router {
 
       for
         req      <- request.body.parse[StoreUserRequest]().mapError(errors.badRequest("Error parsing StoreUserRequest"))
+        _        <- ZIO.when(!req.update && !isValidEmail(req.email)) { GuaraError.fail(BadRequest, Status.BadRequest, InvalidField.Email) }
         acc      <- getAccount()
         app      <- getApplication()
         pass     = Password.of(RandomStringUtils.secure().nextAlphanumeric(10))
+        _        <- ZIO.when(req.update) { ensureEditable(req, acc) }
         existing <- if req.update then ZIO.none else existingInAccount(req, acc)
         response <- existing match
           case Some(user) if user.deleted.isDefined => restore(req, acc, user, pass)
@@ -777,9 +809,10 @@ object router {
 
     }).toTask
 
-    private def provisionAccount: AppRoute = role("adm") { request =>
+    // Toda conta de cliente tem um 'adm' no app: sem o OnlyRoot, qualquer cliente criaria contas
+    private def provisionAccount: AppRoute = role("adm", OnlyRoot) { request =>
       for
-        req     <- request.body.parse[CreateAccount]()
+        req     <- request.body.parse[CreateAccount]().mapError(errors.badRequest("Error parsing CreateAccount"))
         _       <- accounts.create(req).tapErrorCause(cause => ZIO.logErrorCause("Error creating account", cause))
         created <- repo.exec(FindUserById(req.user))
       yield created match
@@ -832,109 +865,126 @@ object router {
       entitiesByValidate(requireRootAccount)(request, UsersByAccount(ApplicationCode.of(app), AccountId.of(acc)))
     }
 
-    private def storeAccount(app: String, request: Request) = {
+    private def storeAccount(app: String, request: Request) = ensureResponse {
 
-      def createGroups(now: LocalDateTime, app: RawApplication, acc: RawAccount) = {
+      given ApplicationCode = ApplicationCode.of(app)
 
-        val groups = Seq(
-          RawGroup(id = GroupId.of(0), created = now, deleted = None, code = GroupCode.all, name = GroupName.of("Todos"), roles = Seq.empty),
-          RawGroup(id = GroupId.of(0), created = now, deleted = None, code = GroupCode.admin, name = GroupName.of("Admin"), roles = Seq.empty)
-        )
-
-        val commands = groups.map { group =>
-          val roles = if (group.code == GroupCode.admin) Seq(RoleCode.of("adm")) else Seq.empty
-          StoreGroup(account = acc.id, accountCode = acc.code, application = app, group = group, users = Seq.empty, roles = roles)
-        }
-
+      // O legado não altera contas
+      def update(req: StoreAccountRequest): Task[RawAccount] = {
         for
-          grps  <- ZIO.foreach(commands) { repo.exec }
-          admin <- ZIO.fromOption(grps.find(_.code == GroupCode.admin).map(_.id)).mapError(GuaraError.of(GroupNotFound, "Can't find group 'admin' after account creation"))
-          all   <- ZIO.fromOption(grps.find(_.code == GroupCode.all).map(_.id))  .mapError(GuaraError.of(GroupNotFound, "Can't find group 'all' after account creation"))
-        yield ()
-      }
-
-      def handleLegacyMorbid(req: StoreAccountRequest) = {
-
-        def createWithoutId = legacy.createAccount(CreateLegacyAccountRequest(req.name, "regular")).map(a => req.copy(Some(a.id)))
-
-        def createWithId(id: AccountId) = {
-          for
-            maybe <- legacy.accountById(id)
-            acc   <- maybe match
-              case Some(acc) => ZIO.succeed(req.copy(id = Some(acc.id)))
-              case None      => createWithoutId
-          yield acc
-        }
-        
-        for
-          acc <- (req.update, req.id) match
-            case (false, Some(id)) => createWithId(id)
-            case (false, None)     => createWithoutId // TODO Verificar, se não validarmos corretamente, vai ocasionar contas duplicadas, caso a conta já exista no console4 e o usuário não tenha passado o id da conta no Presto por ex
-            case (true , Some(id)) => ZIO.succeed(req) // Legacy morbid does not update accounts
-            case (true , None)     => GuaraError.fail(BadRequest, Status.BadRequest, "Missing parameter 'id'")
+          id  <- ZIO.fromOption(req.id).mapError(GuaraError.of(BadRequest, Status.BadRequest, "Missing parameter 'id'"))
+          _   <- ZIO.foreach(validateName(req.name)) { GuaraError.fail(BadRequest, Status.BadRequest, _) }
+          _   <- ZIO.when(id == RootAccount && !req.active) { ZIO.fail(errors.rootAccountError) }
+          acc <- repo.exec(req.into[StoreAccount].withFieldConst(_.id, id).transform)
         yield acc
       }
 
-      def buildEntity(req: StoreAccountRequest) = {
-        req
-          .into[StoreAccount]
-          .withFieldConst(_.id, req.id.getOrElse(AccountId.of(0)))
-          .transform
-      }
-
-      def afterInsert(details: RawApplicationDetails, account: RawAccount, req: StoreAccountRequest) = {
-        val app = RawApplication(details)
-        for
-          _   <- repo.exec(LinkAccountToApp(account.id, app.details.id))
-          _   <- accounts.linkDefaultPlan(account.id, app.details.code)
-          now <- Clock.localDateTime
-          _   <- ZIO.when(req.update) { createGroups(now, app, account) }
-        yield ()
-      }
-
       for
-        tk      <- tokenFrom(request)
-        _       <- requireRootAccount(request)
-        req     <- request.body.parse[StoreAccountRequest]()
-        _       <- ZIO.logInfo(s"Store account ${req.id} - ${req.name} || Requested by: ${tk.user.details.email}")
-        legacy  <- handleLegacyMorbid(req)
-        code    = ApplicationCode.of(app)
-        maybe   <- repo.exec(FindApplicationDetails(code))
-        details <- ZIO.fromOption(maybe).mapError(GuaraError.of(ApplicationNotFound, s"Can't find application '$code'"))
-        acc     <- repo.exec(buildEntity(legacy))
-        _       <- ZIO.unless(req.update) { afterInsert(details, acc, req) }
+        tk  <- tokenFrom(request)
+        _   <- requireRootAccount(request)
+        req <- request.body.parse[StoreAccountRequest]().mapError(errors.badRequest("Error parsing StoreAccountRequest"))
+        _   <- ZIO.logInfo(s"Store account ${req.id} - ${req.name} || Requested by: ${tk.user.details.email}")
+        acc <- if req.update then update(req) else accounts.register(req)
       yield Response.json(acc.toJson)
-    }
+    }.toTask
 
-    private def removeAccount(app: String, acc: Long, request: Request) = {
+    private def removeAccount(app: String, acc: Long, request: Request) = ensureResponse {
       for
         tk <- tokenFrom(request)
         _  <- requireRootAccount(request)
+        _  <- ZIO.when(AccountId.of(acc) == RootAccount) { ZIO.fail(errors.rootAccountError) }
         _  <- ZIO.logInfo(s"Delete account $acc || Requested by: ${tk.user.details.email}")
         _  <- repo.exec(RemoveAccount(AccountId.of(acc)))
       yield Response.json(true.toJson)
-    }
+    }.toTask
 
-    private def managerStoreUser(app: String, acc: Long, request: Request) = {
+    private def managerStoreUser(app: String, acc: Long, request: Request) = ensureResponse {
       for
+        tk       <- tokenFrom(request)
         _        <- requireRootAccount(request)
         response <- storeUserCommon(
           request,
-          ()   => repo.exec(FindAccountById(AccountId.of(acc))).orFail(AccountNotFound, s"Can't find account '$acc'"),
-          ()   => repo.exec(FindApplicationDetails(ApplicationCode.of(app))).orFail(ApplicationNotFound, s"Can't find application '$app'"),
-          user => ZIO.unit
+          ()   => repo.exec(FindAccountById(AccountId.of(acc))).orNotFound(AccountNotFound, s"Can't find account '$acc'"),
+          ()   => repo.exec(FindApplicationDetails(ApplicationCode.of(app))).orNotFound(ApplicationNotFound, s"Can't find application '$app'"),
+          user => ZIO.unit,
+          req  => ZIO.whenDiscard(req.id.contains(tk.user.details.id) && !req.active) { ZIO.fail(errors.ownUserError) }
         )
       yield response
-    }
+    }.toTask
 
-    private def managerRemoveUser(app: String, acc: Long, code: String, request: Request) = {
+    private def managerRemoveUser(app: String, acc: Long, code: String, request: Request) = ensureResponse {
       for
         tk <- tokenFrom(request)
         _  <- requireRootAccount(request)
+        _  <- ZIO.when(UserCode.of(code) == tk.user.details.code) { ZIO.fail(errors.ownUserError) }
         _  <- ZIO.logInfo(s"Delete user $code || Requested by: ${tk.user.details.email}")
         _  <- removeUserCommon(AccountId.of(acc), UserCode.of(code))
       yield Response.json(true.toJson)
+    }.toTask
+
+    /** Usuário desta conta, para a conta raiz cuidar da senha e do PIN. As rotas de /password e /user/pin só aceitam a própria conta. */
+    private def managedUser(acc: Long, email: Email): Task[(RawAccount, RawUserEntry)] = {
+      for
+        account <- repo.exec(FindAccountById(AccountId.of(acc))).orNotFound(AccountNotFound, s"Can't find account '$acc'")
+        found   <- ZIO.foreach(Seq(email, email.toLowerCase).distinct) { eml => repo.exec(FindUserEntriesByEmail(eml)) }
+        user    <- ZIO.succeed(found.flatten.find(u => u.account == account.id && u.deleted.isEmpty)).orNotFound(UserNotFound, s"Can't find user '$email' on account '$acc'")
+      yield (account, user)
     }
+
+    // Senha criada por aqui contornaria o SSO
+    private def ensureNotSaml(email: Email): Task[Unit] = {
+      identities.providerGiven(email, None).flatMap { provider =>
+        ZIO.whenDiscard(provider.exists(_.kind == ProviderKind.SAML)) { GuaraError.fail(SamlUser, Status.Conflict, s"User '$email' signs in with SAML") }
+      }
+    }
+
+    private def loginError(email: Email)(err: Throwable): Throwable = {
+
+      val missing = Iterator.iterate(err)(_.getCause).takeWhile(_ != null).exists {
+        case e: FirebaseAuthException => Set(AuthErrorCode.USER_NOT_FOUND, AuthErrorCode.EMAIL_NOT_FOUND).contains(e.getAuthErrorCode)
+        case _                        => false
+      }
+
+      if missing then GuaraError.of(LoginNotFound, Status.NotFound  , s"User '$email' has no login in Firebase")(err)
+      else            GuaraError.of(FirebaseError, Status.BadGateway, s"Error calling Firebase for user '$email'")(err)
+    }
+
+    private def managerPasswordResetLink(app: String, acc: Long, request: Request) = ensureResponse {
+      for
+        tk             <- tokenFrom(request)
+        _              <- requireRootAccount(request)
+        req            <- request.body.parse[RequestPasswordRequestLink]().mapError(errors.badRequest("Error parsing RequestPasswordRequestLink"))
+        (account, usr) <- managedUser(acc, req.email)
+        _              <- ensureNotSaml(usr.email)
+        _              <- ZIO.logInfo(s"Password reset link for '${usr.email}' (account $acc) || Requested by: ${tk.user.details.email}")
+        link           <- identities.passwordResetLink(usr.email, account.tenantCode).mapError(loginError(usr.email))
+      yield Response.json(PasswordResetLink(link).toJson)
+    }.toTask
+
+    private def managerChangePassword(app: String, acc: Long, request: Request) = ensureResponse {
+      for
+        tk             <- tokenFrom(request)
+        _              <- requireRootAccount(request)
+        req            <- request.body.parse[ChangePasswordRequest]().mapError(errors.badRequest("Error parsing ChangePasswordRequest"))
+        _              <- ZIO.unless(req.password.isValid) { GuaraError.fail(BadRequest, Status.BadRequest, InvalidField.Password) }
+        (account, usr) <- managedUser(acc, req.email)
+        _              <- ensureNotSaml(usr.email)
+        _              <- ZIO.logInfo(s"Changing password for '${usr.email}' (account $acc) || Requested by: ${tk.user.details.email}")
+        _              <- identities.changePassword(usr.email, req.password, account.tenantCode).mapError(loginError(usr.email))
+      yield Response.json(true.toJson)
+    }.toTask
+
+    private def managerSetUserPin(app: String, acc: Long, request: Request) = ensureResponse {
+      for
+        tk       <- tokenFrom(request)
+        _        <- requireRootAccount(request)
+        req      <- request.body.parse[SetUserPin]().mapError(errors.badRequest("Error parsing SetUserPin"))
+        _        <- ZIO.when(Pin.value(req.pin).trim.length < 4) { GuaraError.fail(BadRequest, Status.BadRequest, InvalidField.Pin) }
+        (_, usr) <- managedUser(acc, req.email)
+        _        <- ZIO.logInfo(s"Setting pin for '${usr.email}' (account $acc) || Requested by: ${tk.user.details.email}")
+        _        <- pins.set(usr.id, req.pin)
+      yield Response.json(true.toJson)
+    }.toTask
 
     private def managerGetTenants(app: String, request: Request) = ensureResponse {
       for
@@ -949,7 +999,8 @@ object router {
         _   <- requireRootAccount(request)
         req <- request.body.parse[StoreTenantRequest]().mapError(errors.badRequest("Error parsing StoreTenantRequest"))
         _   <- ZIO.logInfo(s"Store tenant ${req.id}-${req.code} || Requested by: ${tk.user.details.email}")
-        out <- repo.exec(StoreTenant(id = req.id, code = req.code, name = req.name, active = req.active))
+        _   <- ensureValid(codeProblem(TenantCode.value(req.code), 64, isNew = req.id.isEmpty), nameProblem(TenantName.value(req.name), 128))
+        out <- repo.exec(StoreTenant(id = req.id, code = req.code, name = req.name, active = req.active)).mapError(catalogConflict)
       yield Response.json(out.toJson)
     }.toTask
 
@@ -959,7 +1010,8 @@ object router {
         _   <- requireRootAccount(request)
         raw <- request.body.parse[StoreTenantRequest]().mapError(errors.badRequest("Error parsing StoreTenantRequest"))
         _   <- ZIO.logInfo(s"Update tenant $id || Requested by: ${tk.user.details.email}")
-        out <- repo.exec(StoreTenant(id = Some(TenantId.of(id)), code = raw.code, name = raw.name, active = raw.active))
+        _   <- ensureValid(codeProblem(TenantCode.value(raw.code), 64, isNew = false), nameProblem(TenantName.value(raw.name), 128))
+        out <- repo.exec(StoreTenant(id = Some(TenantId.of(id)), code = raw.code, name = raw.name, active = raw.active)).mapError(catalogConflict)
       yield Response.json(out.toJson)
     }.toTask
 
@@ -969,6 +1021,7 @@ object router {
         _  <- requireRootAccount(request)
         _  <- ZIO.logInfo(s"Delete tenant $id || Requested by: ${tk.user.details.email}")
         n  <- repo.exec(RemoveTenant(TenantId.of(id)))
+        _  <- ZIO.when(n == 0) { GuaraError.fail(TenantNotFound, Status.NotFound, s"Can't find tenant '$id'") }
       yield Response.json(n.toJson)
     }.toTask
 
@@ -979,12 +1032,18 @@ object router {
       yield Response.json(rows.toJson)
     }.toTask
 
+    private def ensureValidProvider(req: StoreIdentityProviderRequest, isNew: Boolean): Task[Unit] = {
+      ensureValid(codeProblem(ProviderCode.value(req.code), 128, isNew), nameProblem(ProviderName.value(req.name), 256), domainProblem(req.domain))
+    }
+
     private def managerStoreProvider(app: String, acc: Long, request: Request) = ensureResponse {
       for
         tk  <- tokenFrom(request)
         _   <- requireRootAccount(request)
         raw <- request.body.parse[StoreIdentityProviderRequest]().mapError(errors.badRequest("Error parsing StoreIdentityProviderRequest"))
         _   <- ZIO.logInfo(s"Store provider ${raw.code} on account $acc || Requested by: ${tk.user.details.email}")
+        _   <- ensureValidProvider(raw, isNew = raw.id.isEmpty)
+        _   <- repo.exec(FindAccountById(AccountId.of(acc))).orNotFound(AccountNotFound, s"Can't find account '$acc'")
         out <- repo.exec(StoreIdentityProvider(
                  id      = raw.id,
                  account = AccountId.of(acc),
@@ -993,7 +1052,7 @@ object router {
                  kind    = raw.kind,
                  code    = raw.code,
                  name    = raw.name,
-               ))
+               )).mapError(catalogConflict)
       yield Response.json(out.toJson)
     }.toTask
 
@@ -1003,6 +1062,7 @@ object router {
         _   <- requireRootAccount(request)
         raw <- request.body.parse[StoreIdentityProviderRequest]().mapError(errors.badRequest("Error parsing StoreIdentityProviderRequest"))
         _   <- ZIO.logInfo(s"Update provider $id on account $acc || Requested by: ${tk.user.details.email}")
+        _   <- ensureValidProvider(raw, isNew = false)
         out <- repo.exec(StoreIdentityProvider(
                  id      = Some(ProviderId.of(id)),
                  account = AccountId.of(acc),
@@ -1011,7 +1071,7 @@ object router {
                  kind    = raw.kind,
                  code    = raw.code,
                  name    = raw.name,
-               ))
+               )).mapError(catalogConflict)
       yield Response.json(out.toJson)
     }.toTask
 
@@ -1021,6 +1081,7 @@ object router {
         _  <- requireRootAccount(request)
         _  <- ZIO.logInfo(s"Delete provider $id on account $acc || Requested by: ${tk.user.details.email}")
         n  <- repo.exec(RemoveIdentityProvider(AccountId.of(acc), ProviderId.of(id)))
+        _  <- ZIO.when(n == 0) { ZIO.fail(errors.providerNotFoundError(ProviderId.of(id))) }
       yield Response.json(n.toJson)
     }.toTask
 
@@ -1030,6 +1091,7 @@ object router {
         _  <- requireRootAccount(request)
         _  <- ZIO.logInfo(s"Delete application $id || Requested by: ${tk.user.details.email}")
         n  <- repo.exec(RemoveApplication(ApplicationId.of(id)))
+        _  <- ZIO.when(n == 0) { GuaraError.fail(ApplicationNotFound, Status.NotFound, s"Can't find application '$id'") }
       yield Response.json(n.toJson)
     }.toTask
 
@@ -1052,12 +1114,21 @@ object router {
 
       val appCode = ApplicationCode.of(app)
 
+      def ensureGroups(account: RawAccount, wanted: Seq[GroupCode]): Task[Unit] = {
+        for
+          known <- repo.exec(FindGroups(account.code, Seq(appCode), wanted)).map(_.getOrElse(appCode, Seq.empty).map(_.code))
+          _     <- ZIO.foreachDiscard(wanted.find(!known.contains(_))) { code => ZIO.fail(errors.groupNotFoundError(code)) }
+        yield ()
+      }
+
       for
         owner    <- tokenFrom(request)
         _        <- requireRootAccount(request)
         req      <- request.body.parse[CreateApiKeyRequest]().mapError(errors.badRequest("Error parsing CreateApiKeyRequest"))
+        _        <- ZIO.unless(req.days.forall(d => d >= 1 && d <= morbid.admin.api.ApiKeyMaxDays)) { GuaraError.fail(BadRequest, Status.BadRequest, s"Parameter 'days' must be between 1 and ${morbid.admin.api.ApiKeyMaxDays}") }
         _        <- ZIO.logInfo(s"Issue API key for '${req.email}' on account $acc || groups: [${req.groups.map(GroupCode.value).mkString(",")}] || Requested by: ${owner.user.details.email}")
-        account  <- repo.exec(FindAccountById(AccountId.of(acc))).orFail(AccountNotFound, s"Can't find account '$acc'")
+        account  <- repo.exec(FindAccountById(AccountId.of(acc))).orNotFound(AccountNotFound, s"Can't find account '$acc'")
+        _        <- ZIO.when(req.groups.nonEmpty) { ensureGroups(account, req.groups) } // antes de criar: com grupo inexistente, a chave saía sem a permissão
         storeReq  = StoreUserRequest(
                       id       = None,
                       code     = None,
@@ -1123,10 +1194,9 @@ object router {
       for
         tk       <- tokenFrom(request)
         _        <- requireRootAccount(request)
-        details  <- repo.exec(FindApplicationDetails(ApplicationCode.of(code)))
-                      .someOrFail(ReturnResponseError(Response.notFound(s"Application '$code' not found")))
+        account  <- repo.exec(FindAccountById(AccountId.of(acc))).orNotFound(AccountNotFound, s"Can't find account '$acc'")
         _        <- ZIO.logInfo(s"Link account $acc to app '$code' || Requested by: ${tk.user.details.email}")
-        _        <- repo.exec(LinkAccountToApp(AccountId.of(acc), details.id))
+        _        <- accounts.linkApp(account, ApplicationCode.of(code))
       yield Response.json(true.toJson)
     }.toTask
 
@@ -1237,6 +1307,9 @@ object router {
       Method.POST   / "app" / string("app") / "manager/account" / long("acc") / "user"                  -> handler(managerStoreUser),
       Method.DELETE / "app" / string("app") / "manager/account" / long("acc") / "user" / string("code") -> handler(managerRemoveUser),
       Method.GET    / "app" / string("app") / "manager/account" / long("acc") / "users"                 -> handler(managerGetUsers),
+      Method.POST   / "app" / string("app") / "manager/account" / long("acc") / "user/pin"              -> handler(managerSetUserPin),
+      Method.POST   / "app" / string("app") / "manager/account" / long("acc") / "password/reset"        -> handler(managerPasswordResetLink),
+      Method.POST   / "app" / string("app") / "manager/account" / long("acc") / "password/change"       -> handler(managerChangePassword),
       /* tenants */
       Method.GET    / "app" / string("app") / "manager/tenants"                                         -> handler(managerGetTenants),
       Method.POST   / "app" / string("app") / "manager/tenants"                                         -> handler(managerStoreTenant),

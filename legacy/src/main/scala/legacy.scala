@@ -2,7 +2,9 @@ package morbid
 
 object legacy {
 
+  import guara.errors.GuaraError
   import java.util.Date
+  import morbid.MorbidError.*
   import morbid.types.{AccountId, AccountIdentifier, AccountName, Email, UserId}
   import zio.*
   import zio.http.*
@@ -43,79 +45,66 @@ object legacy {
 
     private val headers = Headers(Header.ContentType(MediaType.application.json))
 
-    private def handleGetUserResponse[T](response: Response, key: T) = {
-      for
-        text <- response.body.asString
-        user <- response.status.code match
-          case 404  => ZIO.succeed(None)
-          case 200  => ZIO.fromEither(text.fromJson[LegacyUser]).map(Some(_)).mapError(err => Exception(s"Error parsing LegacyUser from body: $text. Cause: $err"))
-          case code => ZIO.fail(Exception(s"Error retrieving legacy user '$key'. Result code from legacy is $code. Body => $text"))
-      yield user
-    }
+    private def unavailable(cause: Throwable) = GuaraError.of(LegacyUnavailable, Status.BadGateway, "Legacy morbid (console4) is unavailable")(cause)
 
-    override def userByEmail(email: Email): Task[Option[LegacyUser]] = {
-      for
-        response <- client.url(url).get(s"/user/email/$email").provideSome(ZLayer.succeed(scope))
-        user     <- handleGetUserResponse(response, email)
-      yield user
-    }
-
-    override def userById(id: UserId): Task[Option[LegacyUser]] = {
-      for
-        response <- client.url(url).get(s"/user/id/$id").provideSome(ZLayer.succeed(scope))
-        user     <- handleGetUserResponse(response, id)
-      yield user
-    }
-
-    override def userByToken(token: String): Task[Option[LegacyUser]] = {
-      for
-        response <- client.url(url).get(s"/user/token/${java.net.URLEncoder.encode(token, "UTF-8")}").provideSome(ZLayer.succeed(scope))
-        user     <- handleGetUserResponse(response, token)
-      yield user
-    }
-
-    override def accountById(id: AccountId): Task[Option[LegacyAccount]] = {
-      for
-        response <- client.url(url).get(s"/account/id/$id").provideSome(ZLayer.succeed(scope))
+    /** Chama o legado e devolve o status e o corpo. Sem conexão ou sem resposta, falha com LegacyUnavailable. */
+    private def call(request: ZClient[Any, Scope, Body, Throwable, Response] => ZIO[Scope, Throwable, Response]): Task[(Int, String)] = {
+      val result = for
+        response <- request(client.url(url))
         text     <- response.body.asString
-        account  <- response.status.code match
-          case 404  => ZIO.none
-          case 200  => ZIO.fromEither(text.fromJson[LegacyAccount]).map(Some(_)).mapError(err => Exception(s"Error parsing LegacyAccount from body: $text. Cause: $err"))
-          case code => ZIO.fail(Exception(s"Error retrieving legacy account '$id'. Result code from legacy is $code. Body => $text"))
-      yield account
+      yield (response.status.code, text)
+
+      result
+        .provideSome(ZLayer.succeed(scope))
+        .timeoutFail(Exception("Timeout calling legacy morbid"))(30.seconds)
+        .tapError { err => ZIO.logError(s"Error calling legacy morbid: $err") }
+        .mapError(unavailable)
     }
 
-    override def accountByIdentifier(identifier: AccountIdentifier): Task[Option[LegacyAccount]] = {
-      for
-        response <- client.url(url).get(s"/account/identifier/$identifier").provideSome(ZLayer.succeed(scope))
-        text     <- response.body.asString
-        account  <- response.status.code match
-          case 404  => ZIO.none
-          case 200  => ZIO.fromEither(text.fromJson[LegacyAccount]).map(Some(_)).mapError(err => Exception(s"Error parsing LegacyAccount from body: $text. Cause: $err"))
-          case code => ZIO.fail(Exception(s"Error retrieving legacy account by identifier '$identifier'. Result code from legacy is $code. Body => $text"))
-      yield account
+    // O corpo do legado vai só para o log: a mensagem do erro chega até a tela
+    private def refused(message: String, code: Int, body: String): Task[Nothing] = {
+      ZIO.logError(s"$message. Result code from legacy is $code. Body => $body") *>
+      ZIO.fail {
+        if code >= 500 then unavailable(Exception(s"Result code from legacy is $code"))
+        else                GuaraError.of(LegacyError, Status.BadGateway, s"$message. Result code from legacy is $code")
+      }
     }
+
+    private def decode[T](what: String, body: String)(using JsonDecoder[T]): Task[T] = {
+      ZIO.fromEither(body.fromJson[T]).catchAll { err =>
+        ZIO.logError(s"Error parsing $what from body: $body. Cause: $err") *>
+        ZIO.fail(GuaraError.of(LegacyError, Status.BadGateway, s"Error parsing $what from legacy morbid"))
+      }
+    }
+
+    private def find[T](path: String, what: String, key: Any)(using JsonDecoder[T]): Task[Option[T]] = {
+      call(_.get(path)).flatMap {
+        case (404 , _)    => ZIO.none
+        case (200 , text) => decode[T](what, text).map(Some(_))
+        case (code, text) => refused(s"Error retrieving $what '$key'", code, text)
+      }
+    }
+
+    override def userByEmail        (email: Email)                  = find[LegacyUser]   (s"/user/email/$email"                                  , "legacy user"   , email)
+    override def userById           (id: UserId)                    = find[LegacyUser]   (s"/user/id/$id"                                        , "legacy user"   , id)
+    override def userByToken        (token: String)                 = find[LegacyUser]   (s"/user/token/${java.net.URLEncoder.encode(token, "UTF-8")}", "legacy user", "token")
+    override def accountById        (id: AccountId)                 = find[LegacyAccount](s"/account/id/$id"                                     , "legacy account", id)
+    override def accountByIdentifier(identifier: AccountIdentifier) = find[LegacyAccount](s"/account/identifier/$identifier"                     , "legacy account", identifier)
 
     override def createUser(request: CreateLegacyUserRequest): Task[LegacyUser] = {
-      for
-        body     <- ZIO.attempt(Body.fromString(request.toJson))
-        response <- client.url(url).addHeaders(headers).post("/user")(body).provideSome(ZLayer.succeed(scope))
-        text     <- response.body.asString
-        user     <- response.status.code match
-          case 200  => ZIO.fromEither(text.fromJson[LegacyUser]).mapError(err => Exception(s"Error parsing LegacyUser from body: $text. Cause: $err"))
-          case code => ZIO.fail(Exception(s"Error creating user '${request.email}' for account '${request.account}'. Result code from legacy is $code. Body => $text"))
-      yield user
+      call(_.addHeaders(headers).post("/user")(Body.fromString(request.toJson))).flatMap {
+        case (200 , text) => decode[LegacyUser]("legacy user", text)
+        case (409 , text) => ZIO.logWarning(s"Legacy user '${request.email}' already exists. Body => $text") *> GuaraError.fail(LegacyUserExists, Status.Conflict, s"User '${request.email}' already exists in legacy morbid (console4)")
+        case (code, text) => refused(s"Error creating user '${request.email}' for account '${request.account}'", code, text)
+      }
     }
 
     override def createAccount(request: CreateLegacyAccountRequest): Task[LegacyAccount] = {
-      for
-        body     <- ZIO.attempt(Body.fromString(request.toJson))
-        response <- client.url(url).addHeaders(headers).post("/account")(body).provideSome(ZLayer.succeed(scope))
-        text     <- response.body.asString
-        account  <- response.status.code match
-          case 200  => ZIO.fromEither(text.fromJson[LegacyAccount]).mapError(err => Exception(s"Error parsing LegacyAccount from body: $text. Cause: $err"))
-          case code => ZIO.fail(Exception(s"Error creating account '${request.name}'. Result code from legacy is $code. Body => $text"))
-      yield account
+      call(_.addHeaders(headers).post("/account")(Body.fromString(request.toJson))).flatMap {
+        case (200 , text) => decode[LegacyAccount]("legacy account", text)
+        case (409 , text) => ZIO.logWarning(s"Legacy account '${request.name}' already exists. Body => $text") *> GuaraError.fail(LegacyAccountExists, Status.Conflict, s"Account '${request.name}' already exists in legacy morbid (console4)")
+        case (code, text) => refused(s"Error creating account '${request.name}'", code, text)
+      }
     }
   }
 

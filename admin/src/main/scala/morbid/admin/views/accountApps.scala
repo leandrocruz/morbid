@@ -2,7 +2,6 @@ package morbid.admin.views
 
 import com.raquo.laminar.api.L.*
 import medulla.fetch.Fetcher
-import medulla.ui.table.DataTable
 import morbid.admin.*
 import morbid.admin.api.*
 import morbid.admin.codec.given
@@ -59,19 +58,14 @@ object AccountAppsView {
                 Some(Success(st.copy(linked = next)))
               case other => other
             }
-          case Failure(err) => error.set(Some(err.getMessage))
+          case Failure(err) => error.set(Some(ErrorText.of(err)))
     }
 
     def toggleFor(app: ApplicationResponse, linked: Set[ApplicationCode], admin: Boolean): HtmlElement = {
       val isOn    = linked.contains(app.code)
       val pending = busy.signal.map(_.contains(app.code))
-      input(
-        typ("checkbox"),
-        cls("h-4 w-4 accent-admin-accent cursor-pointer"),
-        checked(isOn),
-        disabled <-- pending.map(_ || !admin),
-        onInput.mapToChecked --> { next => toggleBus.emit((app.code, next)) },
-      )
+      // Só muda de posição quando o servidor confirma
+      Switch(Signal.fromValue(isOn), pending.map(_ || !admin)) { next => toggleBus.emit((app.code, next)) }
     }
 
     val rows = data.signal.map {
@@ -82,19 +76,19 @@ object AccountAppsView {
     val adminSig = Session.isAdmin
 
     def columns = Seq(
-      DataTable.Column[(ApplicationResponse, Set[ApplicationCode])](dict.columnName,   row => span(ApplicationName.value(row._1.name))),
-      DataTable.Column[(ApplicationResponse, Set[ApplicationCode])](dict.columnCode,   row => span(cls("font-mono text-xs"), ApplicationCode.value(row._1.code))),
-      DataTable.Column[(ApplicationResponse, Set[ApplicationCode])](dict.columnStatus, row => StatusLabel.render(row._1.active)),
+      DataTable.Column[(ApplicationResponse, Set[ApplicationCode])](dict.columnName,   row => span(ApplicationName.value(row._1.name))).sortBy(row => ApplicationName.value(row._1.name)),
+      DataTable.Column[(ApplicationResponse, Set[ApplicationCode])](dict.columnCode,   row => span(cls("font-mono text-xs"), ApplicationCode.value(row._1.code))).sortBy(row => ApplicationCode.value(row._1.code)),
+      DataTable.Column[(ApplicationResponse, Set[ApplicationCode])](dict.columnStatus, row => StatusLabel.render(row._1.active)).sortBy(row => StatusLabel.text(row._1.active)),
       DataTable.Column[(ApplicationResponse, Set[ApplicationCode])](dict.accountAppsEnabled, row =>
         div(cls("flex items-center"), child <-- adminSig.map(a => toggleFor(row._1, row._2, a)))
-      ),
+      ).sortBy(row => if row._2.contains(row._1.code) then "0" else "1"), // habilitadas primeiro
     )
 
     val tbl = DataTable.simple(columns, _._1.id)
 
     val status = data.signal.map {
       case None               => (false, Some(div(dict.loading)))
-      case Some(Failure(err)) => (false, Some(div(s"Load Error: ${err.getMessage}")))
+      case Some(Failure(err)) => (false, Some(div(s"${dict.loadError}: ${ErrorText.of(err)}")))
       case _                  => (true , None)
     }
 

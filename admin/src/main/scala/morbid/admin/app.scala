@@ -63,6 +63,9 @@ object Session {
     sel.exists(code => all.exists(a => a.code == code && a.isAdmin))
   }
 
+  /** Admin role on any app. Applications and tenants are system-wide, so the admin-api asks only for this (`requireAdminAnywhere`). */
+  val isAdminAnywhere: Signal[Boolean] = apps.signal.map(_.exists(_.isAdmin))
+
   /** Seed state from a /me or /login response and auto-select if sensible. */
   def initFromLogin(response: LoginResponse): Unit = {
     apps.set(response.apps)
@@ -175,11 +178,11 @@ object AdminRouter {
   )
 
   val routes: Seq[Route[? <: Page, ?]] = Seq(
-    Route.static(LoginPage,        root / "login"),
+    Route.static(LoginPage,        root / "login" / endOfSegments),
     Route.static(DashboardPage,    root / endOfSegments),
-    Route.static(AccountsPage,     root / "accounts"),
-    Route.static(ApplicationsPage, root / "applications"),
-    Route.static(TenantsPage,      root / "tenants"),
+    Route.static(AccountsPage,     root / "accounts" / endOfSegments),
+    Route.static(ApplicationsPage, root / "applications" / endOfSegments),
+    Route.static(TenantsPage,      root / "tenants" / endOfSegments),
     accountGroupsRoute,
     groupUsersRoute,
     appRolesRoute,
@@ -221,7 +224,7 @@ case class AdminAppRender(fetcher: Fetcher) extends BaseAppRender[AdminData, Lon
 
   override def appLoaded(data: AdminData)(using user: UserToken[Long]) = {
 
-    def main = AdminRouter.instance.render {
+    def view = AdminRouter.instance.render {
       case DashboardPage              => render(DashboardView.render)
       case ApplicationsPage           => render(ApplicationsView.render)
       case AccountsPage               => render(AccountsView.render)
@@ -237,14 +240,16 @@ case class AdminAppRender(fetcher: Fetcher) extends BaseAppRender[AdminData, Lon
       case UnknownPage(p)             => div(s"Página não encontrada: $p")
     }
 
+    def main = Signal.fromValue(
+      div(render(Breadcrumb.render), child <-- view)
+    )
+
     def left = I18n.dictionary.map { dict =>
       given Dictionary = dict
       Sidebar.render
     }
 
-    def logo = Signal.fromValue(
-      div(cls("admin-logo"), "Morbid")
-    )
+    def logo = Signal.fromValue(Sidebar.logo)
 
     def top = I18n.dictionary.map { dict =>
       given Dictionary = dict

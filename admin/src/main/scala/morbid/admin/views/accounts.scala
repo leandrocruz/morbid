@@ -3,9 +3,7 @@ package morbid.admin.views
 import com.raquo.laminar.api.L.*
 import medulla.fetch.Fetcher
 import medulla.ui.inputs.{InputVar, given}
-import medulla.ui.modal.Modal
-import medulla.ui.table.DataTable
-import medulla.ui.{Buttons, Input}
+import medulla.ui.{Buttons, Input, Select}
 import medulla.utils.{Mediator, Signals}
 import morbid.admin.*
 import morbid.admin.api.*
@@ -29,44 +27,38 @@ object AccountsView {
   private case object CreateMode extends ModalMode
   private case class EditMode  (acc: AccountResponse) extends ModalMode
   private case class DeleteMode(acc: AccountResponse) extends ModalMode
-
-  private enum StatusFilter:
-    case All, Active, Inactive
+  private case class LinkMode  (acc: AccountResponse, admin: Email) extends ModalMode
 
   private case class Filters(
     name   : String                = "",
-    status : StatusFilter           = StatusFilter.All,
     tenant : Option[TenantId]       = None,
   ) {
-    def isEmpty: Boolean = name.isEmpty && status == StatusFilter.All && tenant.isEmpty
+    def isEmpty: Boolean = name.isEmpty && tenant.isEmpty
   }
 
   private def applyFilters(items: Seq[AccountResponse], f: Filters): Seq[AccountResponse] = {
-    val q = f.name.trim.toLowerCase
+    val q = TextSearch.normalize(f.name)
     items
-      .filter(a => q.isEmpty || AccountName.value(a.name).toLowerCase.contains(q))
-      .filter(a => f.status match
-        case StatusFilter.All      => true
-        case StatusFilter.Active   => a.active
-        case StatusFilter.Inactive => !a.active
-      )
+      .filter(a => q.isEmpty || TextSearch.normalize(AccountName.value(a.name)).contains(q))
       .filter(a => f.tenant.forall(_ == a.tenant))
   }
 
   def render(using dict: Dictionary, fetcher: Fetcher): HtmlElement = {
 
+    // Larguras fixas. O nome fica com o que sobra
     def columns(mode: Var[ModalMode]) = Seq(
-      DataTable.Column[AccountResponse](dict.columnName   , it => span(AccountName.value(it.name))),
-      DataTable.Column[AccountResponse](dict.columnCode   , it => span(cls("font-mono text-xs"), AccountCode.value(it.code))),
-      DataTable.Column[AccountResponse](dict.columnId     , it => span(AccountId.value(it.id))),
-      DataTable.Column[AccountResponse](dict.columnStatus , it => StatusLabel.render(it.active)),
+      DataTable.Column[AccountResponse](dict.columnName   , it => span(AccountName.value(it.name))).sortBy(it => AccountName.value(it.name)),
+      DataTable.Column[AccountResponse](dict.columnCode   , it => span(cls("font-mono text-xs"), AccountCode.value(it.code)), "w-[7.5%]").sortBy(it => AccountCode.value(it.code)),
+      DataTable.Column[AccountResponse](dict.columnId     , it => span(AccountId.value(it.id)), "w-[5.5%]").sortBy(it => AccountId.value(it.id).toString),
+      DataTable.Column[AccountResponse](dict.columnStatus , it => StatusLabel.render(it.active), "w-[8.7%]").sortBy(it => StatusLabel.text(it.active)),
       DataTable.Column[AccountResponse](dict.usersTitle   , it =>
         a(
           cls("inline-flex items-center gap-1 text-admin-muted hover:text-admin-text cursor-pointer"),
           AdminRouter.instance.linkTo(AccountUsersPage(it.id)),
           MaterialIcon("people", "text-lg"),
           span(cls("text-sm"), dict.usersTitle),
-        )
+        ),
+        "w-[11.7%]",
       ),
       DataTable.Column[AccountResponse](dict.groupsTitle  , it =>
         a(
@@ -74,7 +66,8 @@ object AccountsView {
           AdminRouter.instance.linkTo(AccountGroupsPage(it.id)),
           MaterialIcon("groups", "text-lg"),
           span(cls("text-sm"), dict.groups),
-        )
+        ),
+        "w-[10.8%]",
       ),
       DataTable.Column[AccountResponse](dict.providersTitle, it =>
         a(
@@ -82,7 +75,8 @@ object AccountsView {
           AdminRouter.instance.linkTo(AccountProvidersPage(it.id)),
           MaterialIcon("vpn_key", "text-lg"),
           span(cls("text-sm"), dict.sidebarProviders),
-        )
+        ),
+        "w-[13.2%]",
       ),
       DataTable.Column[AccountResponse](dict.apiKeysTitle , it =>
         a(
@@ -90,7 +84,8 @@ object AccountsView {
           AdminRouter.instance.linkTo(AccountApiKeysPage(it.id)),
           MaterialIcon("api", "text-lg"),
           span(cls("text-sm"), dict.sidebarApiKeys),
-        )
+        ),
+        "w-[10.5%]",
       ),
       DataTable.Column[AccountResponse](dict.accountAppsTitle, it =>
         a(
@@ -98,7 +93,8 @@ object AccountsView {
           AdminRouter.instance.linkTo(AccountAppsPage(it.id)),
           MaterialIcon("apps", "text-lg"),
           span(cls("text-sm"), dict.sidebarApps),
-        )
+        ),
+        "w-[13%]",
       ),
       DataTable.Column[AccountResponse](dict.columnActions, it =>
         div(
@@ -109,7 +105,8 @@ object AccountsView {
           child.maybe <-- Session.isAdmin.map(Option.when(_)(
             button(cls("cursor-pointer text-admin-muted hover:text-admin-error-fg"), MaterialIcon("delete", "text-lg"), onClick.mapTo(DeleteMode(it)) --> mode)
           )),
-        )
+        ),
+        "w-[9%]",
       ),
     )
 
@@ -131,7 +128,7 @@ object AccountsView {
     val mode    = Var(Closed.asInstanceOf[ModalMode])
     val filters = Var(Filters())
     val events  = EventBus[CrudEvent]()
-    val changes = events.events.scanLeft(Seq.empty[CrudEvent])(_ :+ _)
+    val changes = AppScoped.changes(events.events)
 
     /** Re-fetch whenever the TopBar app selector changes. With an app picked,
       * the admin-api `/accounts` call carries `X-Admin-App` and the server
@@ -149,6 +146,7 @@ object AccountsView {
     }
     val rows    = all.combineWith(filters.signal).map((items, f) => applyFilters(items, f))
     val tenants = all.map(_.map(_.tenant).distinct.sortBy(TenantId.value))
+    val known   = Var(Option.empty[Try[Seq[TenantResponse]]])
 
     val opened  = mode.signal.map {
       case Closed => false
@@ -157,51 +155,33 @@ object AccountsView {
 
     val status = data.signal.map {
       case None               => (false, Some(div(dict.loading)))
-      case Some(Failure(err)) => (false, Some(div(s"Load Error: ${err.getMessage}")))
+      case Some(Failure(err)) => (false, Some(div(s"${dict.loadError}: ${ErrorText.of(err)}")))
       case _                  => (true , None)
     }
 
     val modalContent = mode.signal.map {
       case Closed          => div()
-      case CreateMode      => renderCreateModal(mode, events)
+      case CreateMode      => renderCreateModal(known.signal, mode, events)
+      case LinkMode(a, e)  => PasswordLink.render(dict.accountsCreated, dict.accountsCreatedInfo(AccountName.value(a.name), AccountId.value(a.id)), a.id, e, auto = true, mode.writer.contramap(_ => Closed))
       case EditMode(acc)   => renderEditModal  (acc, mode, events)
       case DeleteMode(acc) => renderDeleteModal(acc, mode, events)
     }
 
     def renderFilters = {
-      val nameInput = input(
-        cls("w-64 rounded border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-admin-primary"),
-        typ("text"),
-        placeholder(dict.filterByName),
-        controlled(
-          value <-- filters.signal.map(_.name),
-          onInput.mapToValue --> { v => filters.update(_.copy(name = v)) },
-        ),
-      )
-
-      val statusSelect = select(
-        cls("rounded border border-gray-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-admin-primary"),
-        value <-- filters.signal.map(_.status.toString),
-        onChange.mapToValue --> { v =>
-          val s = StatusFilter.values.find(_.toString == v).getOrElse(StatusFilter.All)
-          filters.update(_.copy(status = s))
-        },
-        option(value(StatusFilter.All.toString)     , dict.filterStatusAll),
-        option(value(StatusFilter.Active.toString)  , dict.filterStatusActive),
-        option(value(StatusFilter.Inactive.toString), dict.filterStatusInactive),
-      )
+      val nameInput = FilterInput.render(dict.filterByName, filters.signal.map(_.name)) { v => filters.update(_.copy(name = v)) }
 
       val tenantSelect = select(
-        cls("rounded border border-gray-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-admin-primary"),
+        cls("rounded border border-gray-300 px-3 py-2 text-sm bg-admin-card focus:outline-none focus:ring-2 focus:ring-admin-accent"),
         value <-- filters.signal.map(_.tenant.map(TenantId.value(_).toString).getOrElse("")),
         onChange.mapToValue --> { v =>
           val t = if v.isEmpty then None else Try(TenantId.of(v.toLong)).toOption
           filters.update(_.copy(tenant = t))
         },
         option(value(""), dict.filterTenantAll),
-        children <-- tenants.map(_.map(t =>
-          option(value(TenantId.value(t).toString), s"${dict.filterTenant} ${TenantId.value(t)}")
-        )),
+        children <-- tenants.combineWith(known.signal).map { (ids, all) =>
+          val names = all.flatMap(_.toOption).getOrElse(Seq.empty).map(t => t.id -> TenantName.value(t.name)).toMap
+          ids.map(t => option(value(TenantId.value(t).toString), names.getOrElse(t, s"${dict.filterTenant} ${TenantId.value(t)}")))
+        },
       )
 
       val clearButton = Buttons.secondary.amend(
@@ -211,25 +191,14 @@ object AccountsView {
       )
 
       div(
-        cls("admin-card !p-4 mb-4 flex flex-wrap items-center gap-3"),
         nameInput,
-        statusSelect,
         tenantSelect,
         clearButton,
       )
     }
 
     def renderTable(loaded: Boolean) = Option.when(loaded) {
-      val empty   = rows.map(_.isEmpty).combineWith(filters.signal).map((isEmpty, f) => isEmpty && !f.isEmpty)
-      val totals  = rows.map(items => (items.count(_.active), items.count(a => !a.active)))
-      div(
-        renderFilters,
-        StatusSummary.render(totals),
-        div(cls("admin-card"), tbl.render(rows)),
-        child.maybe <-- empty.map(e => Option.when(e)(
-          div(cls("text-sm text-admin-muted text-center py-6"), dict.filterNoResults)
-        )),
-      )
+      StatusTable.render(rows, feminine = true, filters = Some(renderFilters))(_.active)(tbl.render)
     }
 
     div(
@@ -237,6 +206,8 @@ object AccountsView {
        * no replay, so an emission before accountsFlow is subscribed would be lost
        * (causing a permanent loading state on fresh mount). */
       accountsFlow --> data,
+      all --> AccountNames.remember,
+      fetcher.execute(Endpoints.listTenants).map(Some(_)) --> known,
       onMountCallback { _ => loadTrigger.emit(Session.selectedApp.now()) },
       Session.selectedApp.signal.changes --> loadTrigger.writer,
       PageHeader.render(dict.accountsTitle, dict.accountsSubtitle, div(
@@ -246,25 +217,65 @@ object AccountsView {
       )),
       child.maybe <-- status.map(_._2),
       child.maybe <-- status.map(_._1).map(renderTable),
-      child.maybe <-- Modal(opened, modalContent),
+      child.maybe <-- SidePanel(opened, modalContent),
     )
   }
 
+  private def validCode(code: String): Boolean = code.matches("[a-zA-Z0-9_]{1,16}") // a mesma regra do servidor
+
   private def renderCreateModal(
-    mode   : Var[ModalMode],
-    events : EventBus[CrudEvent]
+    tenants : Signal[Option[Try[Seq[TenantResponse]]]],
+    mode    : Var[ModalMode],
+    events  : EventBus[CrudEvent]
   )(using dict: Dictionary, fetcher: Fetcher): HtmlElement = {
 
     val name   = InputVar.of[AccountName](AccountName.of(""))
     val code   = InputVar.of[AccountCode](AccountCode.of(""))
     val tenant = InputVar.of[String]("1")
+    val number = InputVar.of[String]("") // id da conta no legado (console4)
+    val admin  = InputVar.of[String]("")
 
-    val req = InputVar.combine(Failure(Exception("")))(name.must, code.must, tenant.must) { (theName, theCode, theTenantStr) =>
-      (AccountName.value(theName).isBlank, AccountCode.value(theCode).isBlank, Try(theTenantStr.toLong)) match
-        case (true, _, _)              => Failure(Exception(dict.accountsNameRequired))
-        case (_, true, _)              => Failure(Exception(dict.accountsCodeRequired))
-        case (_, _, Failure(_))        => Failure(Exception(dict.accountsTenantRequired))
-        case (_, _, Success(tenantId)) => Success(CreateAccountBody(TenantId.of(tenantId), theCode, theName, active = true))
+    val numberId = number.maybe.map(_.flatMap {
+      case None      => Success(None)
+      case Some(str) => str.trim.toLongOption.filter(_ > 0).map(id => Success(Some(AccountId.of(id)))).getOrElse(Failure(Exception(dict.accountsNumberInvalid)))
+    })
+
+    val adminEmail = admin.maybe.map(_.flatMap {
+      case None      => Success(None)
+      case Some(str) => if str.trim.matches("[^\\s@]+@[^\\s@.]+(\\.[^\\s@.]+)+") then Success(Some(Email.of(str.trim))) else Failure(Exception(dict.usersEmailInvalid))
+    })
+
+    val req = InputVar.combine(Failure(Exception("")))(name.must, code.must, tenant.must, numberId, adminEmail) { (theName, theCode, theTenantStr, theId, theAdmin) =>
+      (AccountName.value(theName).isBlank, AccountCode.value(theCode), Try(theTenantStr.toLong)) match
+        case (true, _, _)               => Failure(Exception(dict.accountsNameRequired))
+        case (_, c, _) if c.isBlank     => Failure(Exception(dict.accountsCodeRequired))
+        case (_, c, _) if !validCode(c) => Failure(Exception(dict.accountsCodeInvalid))
+        case (_, _, Failure(_))         => Failure(Exception(dict.accountsTenantRequired))
+        case (_, _, Success(tenantId))  => Success(CreateAccountBody(TenantId.of(tenantId), theCode, theName, active = true, id = theId, admin = theAdmin))
+    }
+
+    // Com o formulário inválido o Salvar fica desabilitado, então o motivo precisa aparecer no campo
+    val codeHint = code.must.map(_.toOption.map(AccountCode.value).filter(c => !c.isBlank && !validCode(c)).map { _ =>
+      div(cls("text-xs text-admin-error-fg mt-1"), dict.accountsCodeInvalid)
+    })
+
+    def hint(value: Signal[Try[Any]], text: String) = value.map {
+      case Failure(err) => div(cls("text-xs text-admin-error-fg mt-1"), err.getMessage)
+      case _            => div(cls("text-xs text-admin-muted mt-1"), text)
+    }
+
+    // Só monta a lista depois de carregada: antes disso, o valor escolhido não existe nela
+    val tenantSelect = tenants.map {
+      case None               => div(cls("text-sm text-admin-muted"), dict.loading)
+      case Some(Failure(err)) => ErrorText.render(err)
+      case Some(Success(all)) =>
+        val items = all.filter(_.active).sortBy(it => TenantId.value(it.id))
+        def id(it: TenantResponse) = TenantId.value(it.id).toString
+        if !items.exists(it => tenant.now.contains(id(it))) then tenant.set(items.headOption.map(id))
+        Select.basic(
+          items.map(it => option(value(id(it)), s"${TenantName.value(it.name)} (${TenantCode.value(it.code)})")),
+          controlled(value <-- tenant.read, onChange.mapToValue --> tenant.write),
+        )
     }
 
     val med = Mediator.make(req, r => fetcher.execute(Endpoints.createAccount(r)))
@@ -272,7 +283,10 @@ object AccountsView {
     div(
       med.wire,
       med.onlySuccesses.map(Created(_)) --> events,
-      med.onlySuccesses.mapTo(Closed) --> mode,
+      med.onlySuccesses.withCurrentValueOf(adminEmail).map {
+        case (acc, Success(Some(email))) => LinkMode(acc, email)
+        case _                           => Closed
+      } --> mode,
       cls("flex flex-col h-full"),
       div(
         cls("flex items-center justify-between p-6 border-b border-gray-200"),
@@ -282,13 +296,15 @@ object AccountsView {
       div(
         cls("flex flex-col gap-4 p-6 flex-1"),
         div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnName), Input.basic(name)),
-        div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnCode), Input.basic(code)),
-        div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnTenant), Input.basic(tenant)),
+        div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnCode), Input.basic(code), child.maybe <-- codeHint),
+        div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnTenant), child <-- tenantSelect),
+        div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.accountsAdmin), Input.basic(admin), child <-- hint(adminEmail, dict.accountsAdminHint)),
+        div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.accountsNumber), Input.basic(number), child <-- hint(numberId, dict.accountsNumberHint)),
       ),
-      child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), s"${err.getMessage}")),
+      child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), ErrorText.of(err))),
       div(
         cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
-        Buttons.secondary.amend(dict.cancel, disabled <-- med.disabled, onClick.mapTo(Closed) --> mode),
+        SidePanel.cancel.amend(dict.cancel, disabled <-- med.working, onClick.mapTo(Closed) --> mode),
         Buttons.primary.amend(dict.save, disabled <-- med.disabled, onClick.mapToUnit --> med.trigger),
       )
     )
@@ -327,16 +343,12 @@ object AccountsView {
           div(cls("font-mono text-sm text-admin-muted bg-gray-50 rounded px-3 py-2"), AccountCode.value(acc.code))
         ),
         div(label(cls("block text-sm font-medium text-admin-text mb-1"), dict.columnName), Input.basic(name)),
-        div(
-          cls("flex items-center gap-3"),
-          Input.checkbox(active),
-          label(cls("text-sm text-admin-text"), dict.active)
-        ),
+        Switch.labeled(active, dict.active),
       ),
-      child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), err.getMessage)),
+      child <-- med.onlyErrors.map(err => div(cls("px-6 text-sm text-admin-error-fg"), ErrorText.of(err))),
       div(
         cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
-        Buttons.secondary.amend(dict.cancel, disabled <-- med.disabled, onClick.mapTo(Closed) --> mode),
+        SidePanel.cancel.amend(dict.cancel, disabled <-- med.working, onClick.mapTo(Closed) --> mode),
         Buttons.primary.amend(dict.save, disabled <-- med.disabled, onClick.mapToUnit --> med.trigger),
       )
     )
@@ -351,14 +363,16 @@ object AccountsView {
     val trigger = EventBus[Unit]()
     val result  = trigger.events.flatMapSwitch { _ => fetcher.execute(Endpoints.deleteAccount(acc.id)) }
     val busy    = Var(false)
+    val error   = Var(Option.empty[Throwable])
 
     div(
       trigger.events.mapTo(true) --> busy,
+      trigger.events.mapTo(None) --> error,
       result --> { r =>
         busy.set(false)
         r match
           case Success(_)   => events.emit(Deleted(acc.id)); mode.set(Closed)
-          case Failure(_)   => ()
+          case Failure(err) => error.set(Some(err))
       },
       cls("flex flex-col h-full"),
       div(
@@ -373,10 +387,11 @@ object AccountsView {
           MaterialIcon("warning", "text-admin-error-fg text-2xl"),
           p(cls("text-sm text-admin-text"), dict.deleteMessage(AccountName.value(acc.name)))
         ),
+        child.maybe <-- error.signal.map(_.map(ErrorText.render)),
       ),
       div(
         cls("flex items-center justify-end gap-2 p-6 border-t border-gray-200"),
-        Buttons.secondary.amend(dict.cancel, disabled <-- busy.signal, onClick.mapTo(Closed) --> mode),
+        SidePanel.cancel.amend(dict.cancel, disabled <-- busy.signal, onClick.mapTo(Closed) --> mode),
         Buttons.primary.amend(cls("!bg-admin-error-fg hover:!bg-red-700"), dict.confirm, disabled <-- busy.signal, onClick.mapToUnit --> trigger),
       )
     )

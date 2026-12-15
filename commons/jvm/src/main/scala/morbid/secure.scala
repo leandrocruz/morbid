@@ -2,6 +2,7 @@ package morbid
 
 object secure {
 
+  import morbid.domain.RootAccount
   import morbid.domain.raw.RawUserDetails
   import morbid.types.ApplicationCode
   import morbid.domain.token.{SingleAppToken, Token}
@@ -15,6 +16,7 @@ object secure {
   type TokenValidator = SingleAppToken => Either[String, Unit]
 
   val AllowAll: TokenValidator = _ => Right(())
+  val OnlyRoot: TokenValidator = token => Either.cond(token.user.details.account == RootAccount, (), "Operation requires the root account")
 
   def role(role: Role, allow: TokenValidator = AllowAll)(fn: Request => Task[Response])(request: Request)(using token: SingleAppToken): Task[Response] = {
 
