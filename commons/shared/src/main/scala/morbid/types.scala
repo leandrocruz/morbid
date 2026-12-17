@@ -45,6 +45,7 @@ object types {
   opaque type Domain            = String
   opaque type Magic             = String
   opaque type Link              = String
+  opaque type SessionId         = String
 
   given Ordering[ApplicationName] = (x: ApplicationName, y: ApplicationName) => ApplicationName.value(x).compare(ApplicationName.value(y))
 
@@ -85,6 +86,7 @@ object types {
   given JsonEncoder[Magic]             = JsonEncoder.string
   given JsonEncoder[Pin]               = JsonEncoder.string
   given JsonEncoder[Link]              = JsonEncoder.string
+  given JsonEncoder[SessionId]         = JsonEncoder.string
 
   // Simple decoders for shared (JS + JVM). JVM overrides these with validation in morbid.validation.
   given JsonDecoder[TenantName]        = JsonDecoder.string
@@ -112,6 +114,7 @@ object types {
   given JsonDecoder[Magic]             = JsonDecoder.string
   given JsonDecoder[Pin]               = JsonDecoder.string
   given JsonDecoder[Link]              = JsonDecoder.string
+  given JsonDecoder[SessionId]         = JsonDecoder.string
 
   given JsonFieldEncoder[ApplicationName] = JsonFieldEncoder.string
   given JsonFieldDecoder[ApplicationName] = JsonFieldDecoder.string
@@ -170,6 +173,7 @@ object types {
   object RoleCode          extends OpaqueOps[String, RoleCode]
   object RoleId            extends OpaqueOps[Long, RoleId]
   object RoleName          extends OpaqueOps[String, RoleName]
+  object SessionId         extends OpaqueOps[String, SessionId]
   object Sha256Hash        extends OpaqueOps[String, Sha256Hash]
   object TenantCode        extends OpaqueOps[String, TenantCode] {
     val DEFAULT = TenantCode.of("DEFAULT")

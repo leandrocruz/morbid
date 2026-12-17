@@ -188,3 +188,21 @@ CREATE INDEX account_to_plan_plan_idx ON account_to_plan (plan);
 CREATE INDEX plan_to_feature_feature_idx ON plan_to_feature (feature);
 CREATE INDEX plans_app_idx ON plans (app);
 CREATE INDEX features_app_idx ON features (app);
+-- One row per issued v2 token: the JWT carries only `sid`, so revoking the row revokes the token.
+-- `kind` is SessionKind (Login, ServiceAccount, Impersonation). Expired rows are deleted after sessions.retentionDays.
+CREATE TABLE sessions (
+    sid          VARCHAR(64) NOT NULL                          ,
+    created      TIMESTAMP   NOT NULL                          ,
+    expires      TIMESTAMP   NOT NULL                          ,
+    revoked      TIMESTAMP                                     ,
+    revoked_by   BIGINT               REFERENCES users    (id) ,
+    acc          BIGINT      NOT NULL REFERENCES accounts (id) ,
+    usr          BIGINT      NOT NULL REFERENCES users    (id) ,
+    kind         VARCHAR(32) NOT NULL                          ,
+    impersonator BIGINT               REFERENCES users    (id) ,
+    PRIMARY KEY (sid)
+);
+
+CREATE INDEX sessions_acc_live_idx ON sessions (acc);
+CREATE INDEX sessions_usr_live_idx ON sessions (usr) WHERE revoked IS NULL;
+CREATE INDEX sessions_expires_idx  ON sessions (expires);

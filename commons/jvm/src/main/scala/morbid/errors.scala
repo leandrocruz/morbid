@@ -31,5 +31,8 @@ object MorbidError {
   val GroupError    = 600
   val GroupNotFound = 601
 
+  val SessionError    = 700
+  val SessionNotFound = 701
+
   val FirebaseError = 900
 }

@@ -24,11 +24,19 @@ object domain {
          SAML /* SAML */
   }
 
+  enum SessionKind {
+    case Login          /* Regular login, provision, swap */ ,
+         ServiceAccount /* Tokens emitted for service accounts (API keys) */ ,
+         Impersonation  /* Tokens minted by /impersonate and service-side admin impersonation */
+  }
+
   given JsonEncoder[UserKind]     = (kind: UserKind    , indent: Option[Int], out: Write) => out.write(s"\"${kind.toString}\"")
   given JsonEncoder[ProviderKind] = (kind: ProviderKind, indent: Option[Int], out: Write) => out.write(s"\"${kind.toString}\"")
+  given JsonEncoder[SessionKind]  = (kind: SessionKind , indent: Option[Int], out: Write) => out.write(s"\"${kind.toString}\"")
 
   given JsonDecoder[UserKind]     = JsonDecoder[String](using JsonDecoder.string).map(UserKind.valueOf)
   given JsonDecoder[ProviderKind] = JsonDecoder[String](using JsonDecoder.string).map(ProviderKind.valueOf)
+  given JsonDecoder[SessionKind]  = JsonDecoder[String](using JsonDecoder.string).map(SessionKind.valueOf)
 
   object raw {
 
@@ -197,6 +205,19 @@ object domain {
       permissions : Seq[RawPermission] = Seq.empty
     )
 
+    /* One row per issued v2 token. The token carries only the id; revoking the row revokes the token */
+    case class RawSession(
+      id           : SessionId,
+      created      : LocalDateTime,
+      expires      : LocalDateTime,
+      revoked      : Option[LocalDateTime] = None,
+      revokedBy    : Option[UserId]        = None,
+      account      : AccountId,
+      user         : UserId,
+      kind         : SessionKind,
+      impersonator : Option[UserId]        = None,
+    )
+
     given JsonCodec[RawApplicationDetails] = DeriveJsonCodec.gen
     given JsonCodec[RawFeature]            = DeriveJsonCodec.gen
     given JsonCodec[RawPlanFeature]        = DeriveJsonCodec.gen
@@ -214,6 +235,7 @@ object domain {
     given JsonCodec[RawIdentityProvider]   = DeriveJsonCodec.gen
     given JsonCodec[RawTenantDetails]      = DeriveJsonCodec.gen
     given JsonCodec[AccountWithApps]       = DeriveJsonCodec.gen
+    given JsonCodec[RawSession]            = DeriveJsonCodec.gen
   }
 
   object token {
@@ -293,7 +315,8 @@ object domain {
       created        : ZonedDateTime,
       expires        : Option[ZonedDateTime],
       user           : CompactUser,
-      impersonatedBy : Option[RawUserDetails] = None
+      impersonatedBy : Option[RawUserDetails] = None,
+      session        : Option[SessionId]      = None
     ) {
       private def roleByCode(code: RoleCode)(using app: ApplicationCode): Option[RoleCode] =
         for
@@ -326,7 +349,8 @@ object domain {
             SingleAppToken(
               created,
               expires,
-              SingleAppUser(details = user.details, application = found, impersonatedBy = impersonatedBy)
+              SingleAppUser(details = user.details, application = found, impersonatedBy = impersonatedBy),
+              session
             )
           }
 
@@ -342,7 +366,8 @@ object domain {
     case class SingleAppToken(
       created : ZonedDateTime,
       expires : Option[ZonedDateTime],
-      user    : SingleAppUser
+      user    : SingleAppUser,
+      session : Option[SessionId] = None
     ) {
       def hasRole     (code: RoleCode)    : Boolean             = user.application.groups.flatMap(_.roles).contains(code)
       def features                        : Seq[CompactFeature] = user.application.plans.flatMap(_.features)
@@ -431,6 +456,11 @@ object domain {
       token : String,
     )
 
+    case class ReissueApiKeyRequest(
+      days         : Option[Int] = None,
+      revokeOthers : Boolean     = false,
+    )
+
     given JsonCodec[StoreGroupRequest]              = DeriveJsonCodec.gen
     given JsonCodec[StoreUserRequest]               = DeriveJsonCodec.gen
     given JsonCodec[RequestPasswordRequestLink]     = DeriveJsonCodec.gen
@@ -456,5 +486,6 @@ object domain {
     given JsonCodec[StoreIdentityProviderRequest]   = DeriveJsonCodec.gen
     given JsonCodec[CreateApiKeyRequest]            = DeriveJsonCodec.gen
     given JsonCodec[ApiKeyIssued]                   = DeriveJsonCodec.gen
+    given JsonCodec[ReissueApiKeyRequest]           = DeriveJsonCodec.gen
   }
 }

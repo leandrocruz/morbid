@@ -110,12 +110,14 @@ case class CompactUser(
   applications : Seq[CompactApplication] = Seq.empty
 )
 
+/** `session` is the id of the session row behind a v2 token (None for v1 tokens) */
 @JsonIgnoreProperties(ignoreUnknown = true)
 case class Token(
   created        : ZonedDateTime,
   expires        : Option[ZonedDateTime],
   user           : CompactUser,
-  impersonatedBy : Option[RawUserDetails] = None
+  impersonatedBy : Option[RawUserDetails] = None,
+  session        : Option[String]         = None
 ) {
   def hasRole(code: String, app: String): Boolean =
     (for {
@@ -126,7 +128,7 @@ case class Token(
   def narrowTo(app: String): Option[SingleAppToken] =
     user.applications
       .find(_.code == app)
-      .map(found => SingleAppToken(created, expires, SingleAppUser(user.details, found, impersonatedBy)))
+      .map(found => SingleAppToken(created, expires, SingleAppUser(user.details, found, impersonatedBy), session))
 }
 
 case class SingleAppUser(
@@ -138,11 +140,42 @@ case class SingleAppUser(
 case class SingleAppToken(
   created : ZonedDateTime,
   expires : Option[ZonedDateTime],
-  user    : SingleAppUser
+  user    : SingleAppUser,
+  session : Option[String] = None
 ) {
   def hasRole(code: String): Boolean =
     user.application.groups.flatMap(_.roles).contains(code)
 }
+
+// --- Sessions ---
+
+/** One row per issued v2 token. `kind` is Login, ServiceAccount or Impersonation */
+@JsonIgnoreProperties(ignoreUnknown = true)
+case class RawSession(
+  id           : String,
+  created      : LocalDateTime,
+  expires      : LocalDateTime,
+  revoked      : Option[LocalDateTime] = None,
+  revokedBy    : Option[Long]          = None,
+  user         : Long,
+  account      : Long,
+  kind         : String,
+  impersonator : Option[Long]          = None
+)
+
+@JsonIgnoreProperties(ignoreUnknown = true)
+case class ApiKeyIssued(
+  user  : RawUserEntry,
+  token : String
+)
+
+case class ReissueApiKeyRequest(
+  days         : Option[Int] = None,
+  revokeOthers : Boolean     = false
+)
+
+/** A non-2xx answer from morbid. 403 means the token was refused (invalid, expired, revoked, unknown user) */
+case class MorbidHttpException(status: Int, body: String) extends RuntimeException(s"HTTP $status: $body")
 
 // --- Request types ---
 

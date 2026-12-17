@@ -28,6 +28,7 @@ object BuildHelper {
     val zioOptics       = "dev.zio"              %% "zio-optics"        % "0.2.2"
     val zio             = "dev.zio"              %% "zio"               % ZioVersion
     val zioJson         = "dev.zio"              %% "zio-json"          % ZioJsonVersion
+    val zioCache        = "dev.zio"              %% "zio-cache"         % "0.2.5"
     val zioTest         = "dev.zio"              %% "zio-test"          % ZioVersion % Test
     val zioTestSbt      = "dev.zio"              %% "zio-test-sbt"      % ZioVersion % Test
     val zioTestMagnolia = "dev.zio"              %% "zio-test-magnolia" % ZioVersion % Test
@@ -44,9 +45,12 @@ object BuildHelper {
   lazy val clientDependencies = Seq(
     dependencies.zio,
     dependencies.zioJson,
+    dependencies.zioCache,
     dependencies.jjwtApi,
     dependencies.jjwtImpl,
     dependencies.jjwtJackson,
+    dependencies.zioTest,
+    dependencies.zioTestSbt,
   )
 
   lazy val adminApiDependencies = Seq(
@@ -95,7 +99,7 @@ object BuildHelper {
     ThisBuild / scalaVersion                 := ScalaVersion,
     ThisBuild / scalacOptions                := commonSettings(scalaVersion.value),
     ThisBuild / organization                 := "morbid",
-    ThisBuild / version                      := "v3.3.0",
+    ThisBuild / version                      := "v4.0.0",
     ThisBuild / doc / sources                := Seq.empty,
     ThisBuild / packageDoc / publishArtifact := false,
     ThisBuild / resolvers                    += Resolver.mavenLocal,

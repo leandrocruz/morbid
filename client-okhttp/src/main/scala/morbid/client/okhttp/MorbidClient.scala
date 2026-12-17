@@ -11,6 +11,10 @@ import scala.concurrent.{ExecutionContext, Future}
 trait MorbidClient {
 
   // --- Token ---
+  /**
+   * The caller's current Token, as morbid sees it now (groups, roles and plans are never taken from the token itself).
+   * Left when the token is invalid, expired or revoked (MorbidHttpException with status 403) or morbid can't be reached
+   */
   def verify(token: String)                                                       : Future[Either[Throwable, Token]]
 
   // --- Users ---
@@ -47,6 +51,12 @@ trait MorbidClient {
   def managerGetUsers     (token: String, app: String, account: Long)                               : Future[Either[Throwable, Seq[RawUserEntry]]]
   def managerStoreUser    (token: String, app: String, account: Long, request: StoreUserRequest)    : Future[Either[Throwable, RawUserEntry]]
   def managerRemoveUser   (token: String, app: String, account: Long, code: String)                 : Future[Either[Throwable, Boolean]]
+
+  // --- Sessions and API keys (root account only) ---
+  def managerSessions      (token: String, app: String, account: Long, user: String)                                : Future[Either[Throwable, Seq[RawSession]]]
+  def managerRevokeSession (token: String, app: String, account: Long, user: String, session: String)               : Future[Either[Throwable, Boolean]]
+  def managerRevokeSessions(token: String, app: String, account: Long, user: String)                                : Future[Either[Throwable, Long]]
+  def managerReissueApiKey (token: String, app: String, account: Long, user: String, request: ReissueApiKeyRequest) : Future[Either[Throwable, ApiKeyIssued]]
 
   // --- Service endpoints (requires service token) ---
   def serviceUsers    (serviceToken: String, app: String)                         : Future[Either[Throwable, Seq[RawUserEntry]]]

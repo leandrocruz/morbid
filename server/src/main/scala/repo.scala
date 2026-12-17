@@ -244,6 +244,18 @@ object repo {
     deleted : Option[LocalDateTime] = None
   )
 
+  private case class SessionRow(
+    sid          : SessionId,
+    created      : LocalDateTime,
+    expires      : LocalDateTime,
+    revoked      : Option[LocalDateTime],
+    revokedBy    : Option[UserId],
+    acc          : AccountId,
+    usr          : UserId,
+    kind         : SessionKind,
+    impersonator : Option[UserId],
+  )
+
   trait Repo {
 
     def exec[R](command: Command[R]): Task[R]
@@ -330,6 +342,7 @@ object repo {
     private inline given MappedEncoding[Email, String]                (Email.value)
     private inline given MappedEncoding[Domain, String]               (Domain.value)
     private inline given MappedEncoding[Sha256Hash, String]           (Sha256Hash.value)
+    private inline given MappedEncoding[SessionId, String]            (SessionId.value)
 
     private inline given MappedEncoding[Long, TenantId]               (TenantId.of)
     private inline given MappedEncoding[Long, AccountId]              (AccountId.of)
@@ -365,11 +378,14 @@ object repo {
     private inline given MappedEncoding[String, Email]                (Email.of)
     private inline given MappedEncoding[String, Domain]               (Domain.of)
     private inline given MappedEncoding[String, Sha256Hash]           (Sha256Hash.of)
+    private inline given MappedEncoding[String, SessionId]            (SessionId.of)
 
     private inline given MappedEncoding[String, UserKind]             (UserKind.valueOf)
     private inline given MappedEncoding[UserKind, String]             (_.toString)
     private inline given MappedEncoding[String, ProviderKind]         (ProviderKind.valueOf)
     private inline given MappedEncoding[ProviderKind, String]         (_.toString)
+    private inline given MappedEncoding[String, SessionKind]          (SessionKind.valueOf)
+    private inline given MappedEncoding[SessionKind, String]          (_.toString)
 
     private inline def tenants      = quote { querySchema[TenantRow]           ("tenants")            }
     private inline def accounts     = quote { querySchema[AccountRow]          ("accounts")           }
@@ -387,6 +403,7 @@ object repo {
     private inline def plans        = quote { querySchema[PlanRow]             ("plans")              }
     private inline def plan2feature = quote { querySchema[PlanToFeatureRow]    ("plan_to_feature")    }
     private inline def account2plan = quote { querySchema[AccountToPlanRow]    ("account_to_plan")    }
+    private inline def sessions     = quote { querySchema[SessionRow]          ("sessions")           }
 
     private def exec[T](zio: ZIO[DataSource, SQLException, T]): Task[T] = zio.provide(ZLayer.succeed(ds))
 
@@ -452,6 +469,93 @@ object repo {
         case r: FindProvidersByAccount => findProvidersByAccount(r)
         case r: StoreIdentityProvider  => storeIdentityProvider(r)
         case r: RemoveIdentityProvider => removeIdentityProvider(r)
+        case r: CreateSession          => createSession(r)
+        case r: FindSession            => sessionGiven(r)
+        case r: FindActiveSessions     => activeSessions(r)
+        case r: RevokeSession          => revokeSession(r)
+        case r: RevokeUserSessions     => revokeUserSessions(r)
+        case r: PurgeSessions          => purgeSessions(r)
+    }
+
+    private def toRawSession(row: SessionRow): RawSession = {
+      RawSession(
+        id           = row.sid,
+        created      = row.created,
+        expires      = row.expires,
+        revoked      = row.revoked,
+        revokedBy    = row.revokedBy,
+        user         = row.usr,
+        account      = row.acc,
+        kind         = row.kind,
+        impersonator = row.impersonator,
+      )
+    }
+
+    private def createSession(request: CreateSession): Task[Unit] = {
+      val raw = request.session
+      val row = SessionRow(
+        sid          = raw.id,
+        created      = raw.created,
+        expires      = raw.expires,
+        revoked      = raw.revoked,
+        revokedBy    = raw.revokedBy,
+        usr          = raw.user,
+        acc          = raw.account,
+        kind         = raw.kind,
+        impersonator = raw.impersonator,
+      )
+
+      for
+        _ <- exec(run(quote { sessions.insertValue(lift(row)) }))
+      yield ()
+    }
+
+    private def sessionGiven(request: FindSession): Task[Option[RawSession]] = {
+      inline def query = quote { sessions.filter(_.sid == lift(request.id)) }
+      for
+        rows <- exec(run(query))
+      yield rows.headOption.map(toRawSession)
+    }
+
+    private def activeSessions(request: FindActiveSessions): Task[Seq[RawSession]] = {
+      inline def query = quote {
+        sessions
+          .filter(s => s.usr == lift(request.user) && s.revoked.isEmpty && s.expires > lift(request.now))
+          .sortBy(_.created)(using Ord.desc)
+      }
+      for
+        rows <- exec(run(query))
+      yield rows.map(toRawSession)
+    }
+
+    private def revokeSession(request: RevokeSession): Task[Long] = {
+      for
+        now   <- Clock.localDateTime
+        count <- exec(run(quote {
+                   sessions
+                     .filter(s => s.sid == lift(request.id) && s.revoked.isEmpty)
+                     .update(_.revoked -> lift(Option(now)), _.revokedBy -> lift(request.by))
+                 }))
+      yield count
+    }
+
+    private def revokeUserSessions(request: RevokeUserSessions): Task[Long] = {
+      /* an impossible sid keeps the statement static when there is nothing to spare */
+      val keep = request.except.getOrElse(SessionId.of(""))
+      for
+        now   <- Clock.localDateTime
+        count <- exec(run(quote {
+                   sessions
+                     .filter(s => s.usr == lift(request.user) && s.revoked.isEmpty && s.expires > lift(now) && s.sid != lift(keep))
+                     .update(_.revoked -> lift(Option(now)), _.revokedBy -> lift(request.by))
+                 }))
+      yield count
+    }
+
+    private def purgeSessions(request: PurgeSessions): Task[Long] = {
+      for
+        count <- exec(run(quote { sessions.filter(_.expires < lift(request.before)).delete }))
+      yield count
     }
 
     private def tenantByCode(request: FindTenantByCode): Task[Option[RawTenant]] = {
