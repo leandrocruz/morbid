@@ -1,5 +1,8 @@
 # Morbid
 
+## Release v4.0.0
+LTS: 17/12/2026
+
  - [Leandro] Small, revocable tokens (v2), planned for v4.0.0. A v2 JWT carries only identity claims (`sub` user, `acc` account, `ten` tenant, `iat`, `exp`, `imp` impersonator, `jti` session id) instead of the whole `Token` (every app, group, role and plan), so it fits in cookies and headers. Each v2 token is bound to a row in the new `sessions` table (migration `sql/migrations/2026-12-17-sessions.sql`, also in `schema.sql`); the row records user, account, kind (`Login`, `ServiceAccount`, `Impersonation`), impersonator, expiration and revocation
  - [Leandro] New config keys, to be replicated in production: `jwt.issue` (`"v1"` default, `"v2"` mints v2 tokens), `jwt.acceptV1` (default `true`; `false` refuses v1 tokens everywhere) and `sessions.retentionDays` (default 90). Deploy with `issue = "v1"` until every `LocalMorbidClient` user (presto-api) runs a client that understands v2
  - [Leandro] Every token is now resolved against the database (`TokenService.resolve`, used by all protected routes, `/verify`, and the new `GET /whoami` and `GET /app/{app}/whoami`): groups, roles and plans are always current; a revoked or expired session, or an inactive/removed user, gets 403. This applies to v1 tokens too (their payload is trusted only for identity and timestamps), so tokens of removed API keys and deactivated users stop working as soon as this is deployed. Database failures are no longer reported as 403
