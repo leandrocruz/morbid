@@ -12,7 +12,16 @@ object config {
   import zio.config.typesafe.*
   import Config.*
 
-  case class JwtConfig(key: String, fake: Boolean)
+  /**
+   * issue    : "v1" mints the legacy token (whole Token as payload); "v2" mints identity claims bound to a session row.
+   * acceptV1 : once every v1 token has been replaced, set it to false to reject them everywhere (clients resolve through morbid).
+   */
+  case class JwtConfig(key: String, fake: Boolean, issue: String = "v1", acceptV1: Boolean = true) {
+    def issueV2: Boolean = issue.equalsIgnoreCase("v2")
+  }
+
+  /* retentionDays: how long expired sessions are kept (as a login trail) before the daily cleanup deletes them */
+  case class SessionsConfig(retentionDays: Int = 90)
   case class IdentityConfig(key: String, database: String, provisionSAMLUsers: Boolean)
   case class ClockConfig(timezone: String)
   case class MagicConfig(passwords: Seq[String]) {
@@ -20,12 +29,19 @@ object config {
   }
   case class PinConfig(prefix: String, default: String)
   case class ServiceConfig(token: String)
-  case class MorbidConfig(identities: IdentityConfig, jwt: JwtConfig, clock: ClockConfig, magic: MagicConfig, pin: PinConfig, legacy: LegacyClientConfig, printQueries: Boolean, service: ServiceConfig)
+  case class MorbidConfig(identities: IdentityConfig, jwt: JwtConfig, clock: ClockConfig, magic: MagicConfig, pin: PinConfig, legacy: LegacyClientConfig, printQueries: Boolean, service: ServiceConfig, sessions: SessionsConfig)
 
   object MorbidConfig {
 
+    private def validate(cfg: MorbidConfig): Task[MorbidConfig] = {
+      for
+        _ <- ZIO.unless(Seq("v1", "v2").contains(cfg.jwt.issue.toLowerCase)) { ZIO.fail(Exception(s"jwt.issue must be 'v1' or 'v2' (got '${cfg.jwt.issue}')")) }
+        _ <- ZIO.when(cfg.sessions.retentionDays < 1)                          { ZIO.fail(Exception(s"sessions.retentionDays must be >= 1 (got ${cfg.sessions.retentionDays})")) }
+      yield cfg
+    }
+
     val layer = ZLayer {
-      TypesafeConfigProvider.fromResourcePath(enableCommaSeparatedValueAsList = true).load(deriveConfig[MorbidConfig])
+      TypesafeConfigProvider.fromResourcePath(enableCommaSeparatedValueAsList = true).load(deriveConfig[MorbidConfig]).flatMap(validate)
     }
 
     val legacy = ZLayer {
@@ -324,4 +340,16 @@ object commands {
   ) extends Command[RawIdentityProvider]
 
   case class RemoveIdentityProvider(account: AccountId, id: ProviderId) extends Command[Long]
+
+  /* sessions */
+
+  case class CreateSession       (session: RawSession)                                                   extends Command[Unit]
+  case class FindSession         (id: SessionId)                                                         extends Command[Option[RawSession]]
+  /* Not revoked and not expired at `now` */
+  case class FindActiveSessions  (user: UserId, now: LocalDateTime)                                      extends Command[Seq[RawSession]]
+  case class RevokeSession       (id: SessionId, by: Option[UserId])                                     extends Command[Long]
+  /* Revokes every live session of the user, optionally keeping one (the caller's own) */
+  case class RevokeUserSessions  (user: UserId, by: Option[UserId], except: Option[SessionId] = None)   extends Command[Long]
+  /* Deletes sessions that expired before `before` */
+  case class PurgeSessions       (before: LocalDateTime)                                                 extends Command[Long]
 }

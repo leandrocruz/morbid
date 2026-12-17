@@ -10,6 +10,7 @@ import morbid.gip.Identities
 import morbid.legacy.LegacyMorbid
 import morbid.pins.PinManager
 import morbid.tokens.TokenGenerator
+import morbid.sessions.{SessionJanitor, TokenService}
 import morbid.repo.Repo
 import morbid.passwords.PasswordGenerator
 import zio.*
@@ -23,7 +24,7 @@ object MorbidServer extends GuaraApp {
   override val bootstrap = Runtime.removeDefaultLoggers >>> SLF4J.slf4j //(LogFormat.colored)
 
   override val run = startGuara.provide(
-    BackgroundServices.none,
+    SessionJanitor.layer,
     MorbidConfig.layer,
     MorbidConfig.legacy,
     Client.default,
@@ -38,6 +39,7 @@ object MorbidServer extends GuaraApp {
 
     //dev
     TokenGenerator.layer,
+    TokenService.layer,
     Identities.layer,
   )
 }

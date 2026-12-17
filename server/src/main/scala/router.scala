@@ -21,6 +21,7 @@ import morbid.protocol.{given, *}
 import morbid.proto.*
 import morbid.repo.Repo
 import morbid.secure.{AppRoute, appRoute, role}
+import morbid.sessions.TokenService
 import morbid.tokens.*
 import morbid.types.*
 import morbid.utils.*
@@ -99,11 +100,13 @@ object router {
     pins       : PinManager,
     passGen    : PasswordGenerator,
     tokens     : TokenGenerator,
+    sessions   : TokenService,
     legacy     : LegacyMorbid,
   ) extends Router {
 
     private def protect(r: AppRoute)(app: String, request: Request): Task[Response] = {
-      ensureResponse(appRoute(ApplicationCode.of(app), tokenFrom)(r)(request)).toTask
+      val code = ApplicationCode.of(app)
+      ensureResponse(appRoute(code, req => tokenFrom(req, Some(code)))(r)(request)).toTask
     }
 
     private def forbidden(cause: Throwable) = GuaraError.of(Forbidden, Status.Forbidden, s"Error verifying token")(cause)
@@ -132,10 +135,16 @@ object router {
       request.headers.get(morbid.MorbidHeaders.Token).orElse(request.cookie(morbid.MorbidCookies.Token).map(_.content))
     }
 
-    private def tokenFrom(request: Request): Task[Token] = {
+    private def tokenFrom(request: Request, app: Option[ApplicationCode] = None): Task[Token] = {
       rawTokenFrom(request) match
         case None      => errors.notAuthorized("Authorization cookie or header is missing")
-        case Some(raw) => tokens.verify(raw).mapError(forbidden)
+        case Some(raw) => sessions.resolve(raw, app)
+    }
+
+    private def sessionKindOf(user: RawUser): SessionKind = {
+      user.details.kind match
+        case Some(UserKind.SA) => SessionKind.ServiceAccount
+        case _                 => SessionKind.Login
     }
 
     private def applicationDetailsGiven(request: Request): Task[Response] = ensureResponse {
@@ -276,10 +285,9 @@ object router {
                          case errors.EmailTakenException(email, _)   => errors.emailTakenError(email)
                          case other                                  => GuaraError.of("Error provisioning account")(other)
                        }
-          token     <- tokens.asToken(user)   .mapError(GuaraError.of("Error minting the token"))
-          encoded   <- tokens.encode(token)   .mapError(GuaraError.of("Error encoding the token"))
+          (tk, enc) <- sessions.issue(user, 1, SessionKind.Login).mapError(GuaraError.of("Error minting the token"))
           _         <- ZIO.logInfo(s"Account '${req.email}' provisioned")
-        yield loginResponse(token, encoded).clearOriginal
+        yield loginResponse(tk, enc).clearOriginal
       }.toTask
     }
 
@@ -335,10 +343,8 @@ object router {
       for
         maybeUser <- repo.exec(FindUserByEmail(email)).mapError(GuaraError.of(UserNotFound, s"Error locating user '$email'"))
         user      <- ensureUser(maybeUser)            .mapError(GuaraError.of(UsersError, s"Error ensuring user '$email'"))
-        token     <- tokens.asToken(user, days)       .mapError(GuaraError.of(TokenError, s"Error creating token '$email'"))
-        result    =  token.copy(impersonatedBy = owner.map(_.user.details))
-        encoded   <- tokens.encode(result)            .mapError(GuaraError.of(TokenError, s"Error encoding token '$email'"))
-      yield (result, encoded)
+        result    <- sessions.issue(user, days, sessionKindOf(user), owner.map(_.user.details)).mapError(GuaraError.of(TokenError, s"Error creating token '$email'"))
+      yield result
     }
 
     private def loginViaEmailLink(app: String, request: Request): Task[Response] = {
@@ -357,7 +363,7 @@ object router {
       def plainLogoff = ZIO.succeed(Response.json(LogoffResponse(restored = false).toJson).logOff)
 
       def restore(raw: String): Task[Response] = {
-        tokens.verify(raw).foldZIO(
+        sessions.resolve(raw).foldZIO(
           failure = err => ZIO.logWarning(s"Stashed impersonator token is invalid: ${err.getMessage}") *> plainLogoff,
           success = impersonator =>
             ZIO.logInfo(s"Restoring session for '${impersonator.user.details.email}' after impersonation logout") *>
@@ -365,9 +371,25 @@ object router {
         )
       }
 
-      request.cookie(morbid.MorbidCookies.OriginalToken).map(_.content).filter(_.nonEmpty) match
-        case Some(raw) => restore(raw)
-        case None      => plainLogoff
+      /* Best effort: the cookies are cleared anyway, and v1 tokens have no session to revoke */
+      def revokeCurrent: UIO[Unit] = {
+        ZIO.foreachDiscard(rawTokenFrom(request)) { raw =>
+          sessions.sessionOf(raw).flatMap {
+            case None          => ZIO.unit
+            case Some(current) =>
+              repo
+                .exec(RevokeSession(current.id, Some(current.user)))
+                .flatMap(count => ZIO.logInfo(s"Session '${current.id}' revoked on logoff ($count)"))
+                .catchAllCause(cause => ZIO.logErrorCause(s"Error revoking session '${current.id}' on logoff", cause))
+          }
+        }
+      }
+
+      revokeCurrent *> {
+        request.cookie(morbid.MorbidCookies.OriginalToken).map(_.content).filter(_.nonEmpty) match
+          case Some(raw) => restore(raw)
+          case None      => plainLogoff
+      }
     }
 
     private def userBy(request: Request): Task[Response] = {
@@ -560,9 +582,14 @@ object router {
       )
     }
 
-    private def removeUserCommon(account: AccountId, code: UserCode) = {
+    /* resolve() already refuses removed users; revoking their sessions too keeps the session trail accurate */
+    private def removeUserCommon(account: AccountId, code: UserCode, by: Option[UserId]) = {
       for
-        _ <- repo.exec(RemoveUser(account, code))
+        found <- repo.exec(FindUsersByCode(account, Seq(code)))
+        _     <- repo.exec(RemoveUser(account, code))
+        _     <- ZIO.foreachDiscard(found) { user =>
+                   repo.exec(RevokeUserSessions(user.id, by)).flatMap(count => ZIO.logInfo(s"Revoked $count sessions of '${user.email}'"))
+                 }
       yield ()
     }
 
@@ -574,7 +601,7 @@ object router {
       for
         req <- request.body.parse[RemoveUserRequest]().mapError(errors.badRequest("Error parsing RemoveUserRequest"))
         _   <- ZIO.logWarning(s"Removing user '${req.code}'")
-        _   <- removeUserCommon(account, req.code)
+        _   <- removeUserCommon(account, req.code, Some(token.user.details.id))
       yield Response.ok
     }
 
@@ -612,8 +639,22 @@ object router {
     private def verify(request: Request): Task[Response] = ensureResponse {
       for {
         req   <- request.body.parse[VerifyMorbidTokenRequest]().mapError(forbidden)
-        token <- tokens.verify(req.token)                      .mapError(forbidden)
+        token <- sessions.resolve(req.token)
       } yield Response.json(token.toJson)
+    }.toTask
+
+    /* The caller's current Token (every application of the account) */
+    private def whoami(request: Request): Task[Response] = ensureResponse {
+      for
+        token <- tokenFrom(request)
+      yield Response.json(token.toJson)
+    }.toTask
+
+    /* The caller's current Token with only `app`. 403 when the user has no access to it */
+    private def whoamiInApp(app: String, request: Request): Task[Response] = ensureResponse {
+      for
+        token <- tokenFrom(request, Some(ApplicationCode.of(app)))
+      yield Response.json(token.toJson)
     }.toTask
 
     private def impersonate(request: Request): Task[Response] = ensureResponse {
@@ -623,14 +664,13 @@ object router {
         req             <- request.body.parse[ImpersonationRequest]()
         _               <- ensureMagic(req.magic)
         user            <- repo.exec(FindUserByEmail(req.email))
-        token           <- user match {
-                             case Some(usr) => tokens.asToken(usr)
+        target          <- user match {
+                             case Some(usr) => ZIO.succeed(usr)
                              case None      => errors.userNotFound(s"user ${req.email} not found")
                            }
+        (token, enc)    <- sessions.issue(target, 1, SessionKind.Impersonation, Some(impersonator.user.details))
         _               <- ZIO.logInfo(s"User '${token.user.details.email}' impersonated by ${impersonator.user.details.email}")
-        impersonated    =  token.copy(impersonatedBy = Some(impersonator.user.details))
-        encoded         <- tokens.encode(impersonated)
-      yield loginResponse(impersonated, encoded).stashOriginal(impersonatorRaw)
+      yield loginResponse(token, enc).stashOriginal(impersonatorRaw)
     }.toTask
 
     private def usersGiven(request: Request, application: ApplicationCode, group: Option[GroupCode] = None): Task[Response] = ensureResponse {
@@ -708,12 +748,18 @@ object router {
       } yield true
     }
 
+    /* Changing one's own password keeps the current session and revokes the others. Changing someone else's revokes them all */
     private def changePassword: AppRoute = sameUserOr[ChangePasswordRequest, Boolean]("adm" or "user_adm") { (user, req) =>
-      val email = user.details.email
+      val token  = summon[SingleAppToken]
+      val email  = user.details.email
+      val caller = token.user.details.id
+      val keep   = if user.details.id == caller then token.session else None
       for
-        _ <- ZIO.logInfo(s"Changing password for '$email'")
-        _ <- ZIO.when(!req.password.isValid) { GuaraError.fail(Forbidden, Status.Forbidden, s"Password for user '$email' is not valid") }
-        _ <- identities.changePassword(email, req.password)
+        _     <- ZIO.logInfo(s"Changing password for '$email'")
+        _     <- ZIO.when(!req.password.isValid) { GuaraError.fail(Forbidden, Status.Forbidden, s"Password for user '$email' is not valid") }
+        _     <- identities.changePassword(email, req.password)
+        count <- repo.exec(RevokeUserSessions(user.details.id, Some(caller), keep))
+        _     <- ZIO.logInfo(s"Revoked $count sessions of '$email' after password change")
       yield true
     }
 
@@ -932,7 +978,7 @@ object router {
         tk <- tokenFrom(request)
         _  <- requireRootAccount(request)
         _  <- ZIO.logInfo(s"Delete user $code || Requested by: ${tk.user.details.email}")
-        _  <- removeUserCommon(AccountId.of(acc), UserCode.of(code))
+        _  <- removeUserCommon(AccountId.of(acc), UserCode.of(code), Some(tk.user.details.id))
       yield Response.json(true.toJson)
     }
 
@@ -1094,8 +1140,73 @@ object router {
         tk <- tokenFrom(request)
         _  <- requireRootAccount(request)
         _  <- ZIO.logInfo(s"Revoke API key $code on account $acc || Requested by: ${tk.user.details.email}")
-        _  <- removeUserCommon(AccountId.of(acc), UserCode.of(code))
+        _  <- removeUserCommon(AccountId.of(acc), UserCode.of(code), Some(tk.user.details.id))
       yield Response.json(true.toJson)
+    }.toTask
+
+    /* Mints a new token for an existing service account (e.g. to replace a v1 API key). Optionally revokes its other sessions */
+    private def managerReissueApiKey(app: String, acc: Long, code: String, request: Request) = ensureResponse {
+
+      def parseRequest: Task[ReissueApiKeyRequest] = {
+        for
+          body <- request.body.asString
+          req  <- if body.isBlank then ZIO.succeed(ReissueApiKeyRequest())
+                  else ZIO.fromEither(body.fromJson[ReissueApiKeyRequest]).mapError(err => errors.badRequest("Error parsing ReissueApiKeyRequest")(Exception(err)))
+        yield req
+      }
+
+      for
+        tk               <- tokenFrom(request)
+        _                <- requireRootAccount(request)
+        req              <- parseRequest
+        entry            <- userInAccount(acc, code)
+        _                <- ZIO.unless(entry.kind.contains(UserKind.SA)) { GuaraError.fail(UsersError, Status.BadRequest, s"User '$code' is not a service account") }
+        maybe            <- repo.exec(FindUserById(entry.id))
+        user             <- ZIO.fromOption(maybe).orElseFail(GuaraError.of(UserNotFound, Status.NotFound, s"Can't find service account '$code'"))
+        (token, encoded) <- sessions.issue(user, req.days.getOrElse(365), SessionKind.ServiceAccount)
+        revoked          <- if req.revokeOthers then repo.exec(RevokeUserSessions(user.details.id, Some(tk.user.details.id), token.session)) else ZIO.succeed(0L)
+        _                <- ZIO.logWarning(s"API key '${entry.email}' reissued on account $acc (revoked $revoked other sessions) || Requested by: ${tk.user.details.email}")
+      yield Response.json(ApiKeyIssued(entry, encoded).toJson)
+    }.toTask
+
+    private def userInAccount(acc: Long, code: String): Task[RawUserEntry] = {
+      for
+        found <- repo.exec(FindUsersByCode(AccountId.of(acc), Seq(UserCode.of(code))))
+        user  <- ZIO.fromOption(found.headOption).orElseFail(GuaraError.of(UserNotFound, Status.NotFound, s"Can't find user '$code' in account '$acc'"))
+      yield user
+    }
+
+    /* Live (not revoked, not expired) sessions of a user */
+    private def managerListSessions(app: String, acc: Long, code: String, request: Request) = ensureResponse {
+      for
+        _    <- requireRootAccount(request)
+        user <- userInAccount(acc, code)
+        now  <- Clock.localDateTime
+        rows <- repo.exec(FindActiveSessions(user.id, now))
+      yield Response.json(rows.toJson)
+    }.toTask
+
+    private def managerRevokeSession(app: String, acc: Long, code: String, sid: String, request: Request) = ensureResponse {
+      val id = SessionId.of(sid)
+      for
+        tk    <- tokenFrom(request)
+        _     <- requireRootAccount(request)
+        user  <- userInAccount(acc, code)
+        found <- repo.exec(FindSession(id))
+        _     <- ZIO.unless(found.exists(_.user == user.id)) { GuaraError.fail(SessionNotFound, Status.NotFound, s"Can't find session '$sid' of user '$code'") }
+        count <- repo.exec(RevokeSession(id, Some(tk.user.details.id)))
+        _     <- ZIO.logWarning(s"Session '$sid' of '${user.email}' revoked ($count) || Requested by: ${tk.user.details.email}")
+      yield Response.json((count > 0).toJson)
+    }.toTask
+
+    private def managerRevokeSessions(app: String, acc: Long, code: String, request: Request) = ensureResponse {
+      for
+        tk    <- tokenFrom(request)
+        _     <- requireRootAccount(request)
+        user  <- userInAccount(acc, code)
+        count <- repo.exec(RevokeUserSessions(user.id, Some(tk.user.details.id)))
+        _     <- ZIO.logWarning(s"Revoked $count sessions of '${user.email}' || Requested by: ${tk.user.details.email}")
+      yield Response.json(count.toJson)
     }.toTask
 
     private def managerListApplications(app: String, request: Request) = ensureResponse {
@@ -1201,10 +1312,9 @@ object router {
                        case Some(usr) => ZIO.succeed(usr)
                        case None      => errors.userNotFound(s"Admin user '${entry.email}' not found")
                      }
-        token     <- tokens.asToken(user)
-        encoded   <- tokens.encode(token)
+        (_, enc)  <- sessions.issue(user, 1, SessionKind.Impersonation)
         _         <- ZIO.logInfo(s"Admin '${entry.email}' of account '$acc' impersonated by service for app '$app'")
-      yield Response.text(encoded).loggedIn(encoded)
+      yield Response.text(enc).loggedIn(enc)
     }.toTask
 
     /* "Esqueci minha senha": sem usuário logado, quem pede é o serviço (presto-api). Só gera para usuário ativo da aplicação */
@@ -1251,6 +1361,10 @@ object router {
       Method.GET    / "app" / string("app") / "manager/account" / long("acc") / "api-keys"              -> handler(managerListApiKeys),
       Method.POST   / "app" / string("app") / "manager/account" / long("acc") / "api-keys"              -> handler(managerIssueApiKey),
       Method.DELETE / "app" / string("app") / "manager/account" / long("acc") / "api-keys" / string("code") -> handler(managerRemoveApiKey),
+      Method.POST   / "app" / string("app") / "manager/account" / long("acc") / "api-keys" / string("code") / "reissue"              -> handler(managerReissueApiKey),
+      Method.GET    / "app" / string("app") / "manager/account" / long("acc") / "user" / string("code") / "sessions"                 -> handler(managerListSessions),
+      Method.DELETE / "app" / string("app") / "manager/account" / long("acc") / "user" / string("code") / "sessions"                 -> handler(managerRevokeSessions),
+      Method.DELETE / "app" / string("app") / "manager/account" / long("acc") / "user" / string("code") / "sessions" / string("sid") -> handler(managerRevokeSession),
       /* applications: system-wide listing + per-account enable/disable */
       Method.GET    / "app" / string("app") / "manager/applications"                                    -> handler(managerListApplications),
       /* accounts: system-wide listing (no X-Admin-App filter) */
@@ -1288,6 +1402,8 @@ object router {
       Method.POST / "account" / "by-identifier"                                  -> Handler.fromFunctionZIO[Request](findAccountByIdentifier),
       Method.POST / "logoff"                                                     -> Handler.fromFunctionZIO[Request](logoff),
       Method.POST / "verify"                                                     -> Handler.fromFunctionZIO[Request](verify),
+      Method.GET  / "whoami"                                                     -> Handler.fromFunctionZIO[Request](whoami),
+      Method.GET  / "app" / string("app") / "whoami"                             -> handler(whoamiInApp),
       Method.POST / "impersonate"                                                -> Handler.fromFunctionZIO[Request](impersonate),
       Method.POST / "emit"                                                       -> Handler.fromFunctionZIO[Request](emitToken),
       Method.POST / "swap"                                                       -> Handler.fromFunctionZIO[Request](swapToken),
