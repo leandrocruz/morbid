@@ -64,6 +64,7 @@ object client {
     def validatePin             (request: ValidateUserPin)                                                                  (using token: RawToken                      )    : Task[Boolean]
     def emailLoginLink          (request: LoginViaEmailLinkRequest)                                                         (using                  app: ApplicationCode)    : Task[LoginViaEmailLinkResponse]
     def managerGetUsers         (account: AccountId)                                                                        (using token: RawToken, app: ApplicationCode)    : Task[Seq[RawUserEntry]]
+    def managerCountUsers                                                                                                   (using token: RawToken, app: ApplicationCode)    : Task[Seq[RawAccountUsers]]
     def managerStoreUser        (request: StoreUserRequest, account: AccountId)                                             (using token: RawToken, app: ApplicationCode)    : Task[RawUserEntry]
     def managerRemoveUser       (account: AccountId, code: UserCode)                                                        (using token: RawToken, app: ApplicationCode)    : Task[Boolean]
     def managerGetAccounts                                                                                                  (using token: RawToken, app: ApplicationCode)    : Task[Seq[RawAccount]]
@@ -274,6 +275,7 @@ object client {
     override def validatePin             (request: ValidateUserPin)                     (using token: RawToken                          ) = post[ValidateUserPin, Boolean]                            (auth(token)  ,  base                                      / "user" / "pin" / "validate", request)
     override def emailLoginLink          (request: LoginViaEmailLinkRequest)            (using                      app: ApplicationCode) = post[LoginViaEmailLinkRequest, LoginViaEmailLinkResponse] (Headers.empty,  base / "app" / ApplicationCode.value(app) / "login" / "email", request)
     override def managerGetUsers         (account: AccountId)                           (using token: RawToken    , app: ApplicationCode) = get[Seq[RawUserEntry]]                                    (auth(token)  ,  base / "app" / ApplicationCode.value(app) / "manager" / "account" / AccountId.value(account).toString / "users")
+    override def managerCountUsers                                                      (using token: RawToken    , app: ApplicationCode) = get[Seq[RawAccountUsers]]                                 (auth(token)  ,  base / "app" / ApplicationCode.value(app) / "manager" / "users" / "count")
     override def managerStoreUser        (request: StoreUserRequest, account: AccountId)(using token: RawToken    , app: ApplicationCode) = post[StoreUserRequest, RawUserEntry]                      (auth(token)  ,  base / "app" / ApplicationCode.value(app) / "manager" / "account" / AccountId.value(account).toString / "user", request)
     override def managerRemoveUser       (account: AccountId, code: UserCode)           (using token: RawToken    , app: ApplicationCode) = delete[Boolean]                                           (auth(token)  ,  base / "app" / ApplicationCode.value(app) / "manager" / "account" / AccountId.value(account).toString / "user" / UserCode.value(code))
     override def managerGetAccounts                                                     (using token: RawToken    , app: ApplicationCode) = get[Seq[RawAccount]]                                      (auth(token)  ,  base / "app" / ApplicationCode.value(app) / "manager" / "accounts")
@@ -370,6 +372,7 @@ object client {
     override def validatePin            (request: ValidateUserPin)                                         (using token: RawToken                      )     = remote.validatePin(request)
     override def emailLoginLink         (request: LoginViaEmailLinkRequest)                                (using                  app: ApplicationCode)     = remote.emailLoginLink(request)
     override def managerGetUsers        (account: AccountId)                                               (using token: RawToken, app: ApplicationCode)     = remote.managerGetUsers(account)
+    override def managerCountUsers                                                                         (using token: RawToken, app: ApplicationCode)     = remote.managerCountUsers
     override def managerStoreUser       (request: StoreUserRequest, account: AccountId)                    (using token: RawToken, app: ApplicationCode)     = remote.managerStoreUser(request, account)
     override def managerRemoveUser      (account: AccountId, code: UserCode)                               (using token: RawToken, app: ApplicationCode)     = remote.managerRemoveUser(account, code)
     override def managerGetAccounts                                                                        (using token: RawToken, app: ApplicationCode)     = remote.managerGetAccounts
@@ -474,6 +477,7 @@ object client {
     }
     
     override def managerGetUsers     (account: AccountId)                                               (using token: RawToken, app: ApplicationCode) = ???
+    override def managerCountUsers                                                                      (using token: RawToken, app: ApplicationCode) = ???
     override def managerStoreUser    (request: StoreUserRequest, account: AccountId)                    (using token: RawToken, app: ApplicationCode) = ???
     override def managerRemoveUser   (account: AccountId, code: UserCode)                               (using token: RawToken, app: ApplicationCode) = ???
     override def managerGetAccounts                                                                     (using token: RawToken, app: ApplicationCode) = ???
