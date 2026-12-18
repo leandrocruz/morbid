@@ -1683,16 +1683,17 @@ object repo {
 
     private def userCountByAccount(request: UserCountByAccount): Task[Seq[RawAccountUsers]] = {
       inline def query = quote {
-        (for
+        for
           app <- applications                           if app.active && app.deleted.isEmpty && app.code == lift(request.app)
           a2a <- account2app .join(_.app == app.id)     if a2a.deleted.isEmpty
           usr <- users       .join(_.account == a2a.acc) if usr.active && usr.deleted.isEmpty
-        yield usr.account).groupBy(acc => acc).map((acc, rows) => (acc, rows.size))
+        yield usr.account
       }
 
+      // agrupado aqui: o groupBy do Quill sobre essa projeção falha em runtime (QuatException)
       for
         rows <- exec(run(query))
-      yield rows.map((acc, total) => RawAccountUsers(acc, total.toInt))
+      yield rows.groupMapReduce(identity)(_ => 1)(_ + _).toSeq.map(RawAccountUsers(_, _))
     }
 
     private def usersGiven(request: FindUsersByCode): Task[Seq[RawUserEntry]] = {
