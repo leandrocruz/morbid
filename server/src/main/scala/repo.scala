@@ -447,6 +447,7 @@ object repo {
         case r: FindUserEntriesByEmail => userEntriesGiven(r)
         case r: ReactivateUser         => reactivateUser(r)
         case r: UsersByAccount         => usersByAccount(r)
+        case r: UserCountByAccount     => userCountByAccount(r)
         case r: UserExists             => userExists(r)
         case r: FindPlansForAccount    => plansForAccount(r)
         case r: FindPlansForApp        => plansForApp(r)
@@ -1678,6 +1679,20 @@ object repo {
       for
         rows <- exec(run(query))
       yield rows.map(_.transformInto[RawUserEntry])
+    }
+
+    private def userCountByAccount(request: UserCountByAccount): Task[Seq[RawAccountUsers]] = {
+      inline def query = quote {
+        (for
+          app <- applications                           if app.active && app.deleted.isEmpty && app.code == lift(request.app)
+          a2a <- account2app .join(_.app == app.id)     if a2a.deleted.isEmpty
+          usr <- users       .join(_.account == a2a.acc) if usr.active && usr.deleted.isEmpty
+        yield usr.account).groupBy(acc => acc).map((acc, rows) => (acc, rows.size))
+      }
+
+      for
+        rows <- exec(run(query))
+      yield rows.map((acc, total) => RawAccountUsers(acc, total.toInt))
     }
 
     private def usersGiven(request: FindUsersByCode): Task[Seq[RawUserEntry]] = {

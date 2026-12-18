@@ -266,6 +266,7 @@ object commands {
   case class FindProviderByDomain(domain: Domain, code: Option[TenantCode]) extends Command[Option[RawIdentityProvider]]
 
   case class UsersByAccount(app: ApplicationCode, account: AccountId) extends Command[Seq[RawUserEntry]]
+  case class UserCountByAccount(app: ApplicationCode) extends Command[Seq[RawAccountUsers]]
   case class UserExists(code: UserCode) extends Command[Boolean]
 
   case class FindPlansForAccount     (account: AccountId)                       extends Command[Map[ApplicationId, Seq[RawPlan]]]

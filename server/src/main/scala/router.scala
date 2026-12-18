@@ -878,6 +878,11 @@ object router {
       entitiesByValidate(requireRootAccount)(request, UsersByAccount(ApplicationCode.of(app), AccountId.of(acc)))
     }
 
+    /* uma consulta para todas as contas, em vez de listar os usuários conta a conta */
+    private def managerCountUsers(app: String, request: Request) = {
+      entitiesByValidate(requireRootAccount)(request, UserCountByAccount(ApplicationCode.of(app)))
+    }
+
     private def storeAccount(app: String, request: Request) = {
 
       def createGroups(now: LocalDateTime, app: RawApplication, acc: RawAccount) = {
@@ -1347,6 +1352,7 @@ object router {
       Method.POST   / "app" / string("app") / "manager/account" / long("acc") / "user"                  -> handler(managerStoreUser),
       Method.DELETE / "app" / string("app") / "manager/account" / long("acc") / "user" / string("code") -> handler(managerRemoveUser),
       Method.GET    / "app" / string("app") / "manager/account" / long("acc") / "users"                 -> handler(managerGetUsers),
+      Method.GET    / "app" / string("app") / "manager/users/count"                                     -> handler(managerCountUsers),
       /* tenants */
       Method.GET    / "app" / string("app") / "manager/tenants"                                         -> handler(managerGetTenants),
       Method.POST   / "app" / string("app") / "manager/tenants"                                         -> handler(managerStoreTenant),
