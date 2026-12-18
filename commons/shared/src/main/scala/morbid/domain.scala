@@ -83,6 +83,12 @@ object domain {
       email   : Email
     )
 
+    /* usuários ativos e não removidos de cada conta */
+    case class RawAccountUsers(
+      account : AccountId,
+      users   : Int
+    )
+
     case class RawUserData(
       id      : UserId,
       created : LocalDateTime,
@@ -230,6 +236,7 @@ object domain {
     given JsonCodec[RawRole]               = DeriveJsonCodec.gen
     given JsonCodec[RawUser]               = DeriveJsonCodec.gen
     given JsonCodec[RawUserEntry]          = DeriveJsonCodec.gen
+    given JsonCodec[RawAccountUsers]       = DeriveJsonCodec.gen
     given JsonCodec[RawAccountAdmin]       = DeriveJsonCodec.gen
     given JsonCodec[RawAccount]            = DeriveJsonCodec.gen
     given JsonCodec[RawIdentityProvider]   = DeriveJsonCodec.gen

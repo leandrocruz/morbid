@@ -1,5 +1,11 @@
 # Morbid
 
+## Release v4.1.0
+LTS: 18/12/2026
+
+ - [Matheus] Nova rota `GET /app/{app}/manager/users/count` (conta raiz): usuários ativos e não removidos de cada conta com o app (`[{account, users}]`), numa consulta só. morbid-client: `managerCountUsers` e `RawAccountUsers`. Implementações de `MorbidClient` fora deste repo (ex.: `FakeMorbidClient` do presto-api) precisam do método novo. Usada pela dashboard do presto na visão Oystr, que antes chamava `manager/account/{acc}/users` para cada conta
+
+
 ## Release v4.0.0
 LTS: 17/12/2026
 
